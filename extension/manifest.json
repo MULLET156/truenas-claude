@@ -1,0 +1,112 @@
+{
+  "manifest_version": "0.3",
+  "name": "truenas",
+  "display_name": "TrueNAS",
+  "version": "0.1.0",
+  "description": "Let Claude check and care for the office TrueNAS box: health, alerts, pools, space, snapshots, apps and app logs. Changes (restart or update an app, install an app from YAML, make a dataset or snapshot) only with \"Allow changes\". Independent project, not affiliated with iXsystems.",
+  "long_description": "Talks to TrueNAS SCALE 25.10 over its JSON-RPC WebSocket API (wss://<NAS>/api/current), the API that replaces the old REST API. The connection is pinned to the NAS's own certificate: the API key is sent only after the certificate matches the fingerprint in the settings. Read-only unless you turn on \"Allow changes\", and Claude asks before each change. There's no \"call any method\" tool, nothing reads files on the NAS, and anything that looks like a key, token or password is hidden from results and logs.",
+  "author": {
+    "name": "Ryan Millet"
+  },
+  "keywords": [
+    "truenas",
+    "nas",
+    "zfs",
+    "docker",
+    "apps"
+  ],
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/server/index.js"
+      ],
+      "env": {
+        "NAS_ADDRESS": "${user_config.address}",
+        "NAS_USERNAME": "${user_config.username}",
+        "NAS_API_KEY": "${user_config.api_key}",
+        "NAS_CERT_FINGERPRINT": "${user_config.cert_fingerprint}",
+        "NAS_ALLOW_CHANGES": "${user_config.allow_changes}",
+        "NAS_CHECK_UPDATES": "${user_config.check_updates}"
+      }
+    }
+  },
+  "tools": [
+    { "name": "nas_connection_check", "description": "Test the connection and show the user, role and certificate" },
+    { "name": "nas_system_info", "description": "Version, uptime, memory, load, update available" },
+    { "name": "nas_alerts", "description": "Current TrueNAS alerts" },
+    { "name": "nas_pools", "description": "Pool health and space" },
+    { "name": "nas_datasets", "description": "Space used by datasets under a path" },
+    { "name": "nas_snapshots", "description": "Recent snapshots and newest per dataset" },
+    { "name": "nas_apps", "description": "Installed apps, state, images, updates" },
+    { "name": "nas_app_logs", "description": "Last lines of an app's log (secrets hidden)" },
+    { "name": "nas_query", "description": "Read-only lookup for a fixed list of namespaces" },
+    { "name": "nas_app_restart", "description": "Restart an app (needs Allow changes)" },
+    { "name": "nas_app_stop", "description": "Stop an app (needs Allow changes)" },
+    { "name": "nas_app_start", "description": "Start an app (needs Allow changes)" },
+    { "name": "nas_app_update_image", "description": "Pull a newer image and redeploy (needs Allow changes)" },
+    { "name": "nas_app_install_yaml", "description": "Install a custom app from approved YAML (needs Allow changes)" },
+    { "name": "nas_dataset_create", "description": "Make an Apps dataset (needs Allow changes)" },
+    { "name": "nas_snapshot_create", "description": "Take a snapshot (needs Allow changes)" }
+  ],
+  "user_config": {
+    "address": {
+      "type": "string",
+      "title": "NAS address",
+      "description": "The TrueNAS box's address on the office network.",
+      "default": "192.168.1.200",
+      "required": true
+    },
+    "username": {
+      "type": "string",
+      "title": "TrueNAS user name",
+      "description": "The TrueNAS user the API key belongs to (for example claude).",
+      "required": true
+    },
+    "api_key": {
+      "type": "string",
+      "title": "API key",
+      "description": "Made in TrueNAS: user menu (top right) → My API Keys → Add, while signed in as the Claude user. Kept in Windows secure storage.",
+      "sensitive": true,
+      "required": true
+    },
+    "cert_fingerprint": {
+      "type": "string",
+      "title": "Certificate fingerprint (SHA-256)",
+      "description": "The NAS certificate's SHA-256 fingerprint, like AB:CD:12:…. Leave empty at first: ask Claude to run nas_connection_check, which shows it (without sending the key) and how to check it.",
+      "required": false
+    },
+    "allow_changes": {
+      "type": "boolean",
+      "title": "Allow changes",
+      "description": "Let Claude restart, stop, start and update apps, install an app from YAML, and make datasets and snapshots. Claude asks before each change. Nothing that deletes is included.",
+      "default": false,
+      "required": false
+    },
+    "check_updates": {
+      "type": "boolean",
+      "title": "Tell me about new versions",
+      "description": "Once a day, check GitHub for a newer version of this connector and mention it once in Claude. Sends nothing about your office.",
+      "default": true,
+      "required": false
+    }
+  },
+  "compatibility": {
+    "platforms": [
+      "win32",
+      "darwin"
+    ],
+    "runtimes": {
+      "node": ">=20.0.0"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MULLET156/truenas-claude"
+  },
+  "homepage": "https://github.com/MULLET156/truenas-claude",
+  "support": "https://github.com/MULLET156/truenas-claude/issues",
+  "license": "MIT"
+}

@@ -1,0 +1,80 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { connectWebSocket, probeFingerprint, normalizeFingerprint, encodeFrame, decodeFrame, PinError } = require("../core/wsclient");
+const { startFakeTrueNAS } = require("./fake-truenas");
+
+test("fingerprints in any common format are accepted", () => {
+  const hex = "ab".repeat(32);
+  const want = Array(32).fill("AB").join(":");
+  assert.equal(normalizeFingerprint(hex), want);
+  assert.equal(normalizeFingerprint(want.toLowerCase()), want);
+  assert.equal(normalizeFingerprint(`SHA-256: ${want.replace(/:/g, " ")}`), want);
+  assert.equal(normalizeFingerprint("sha256=" + hex), want);
+  assert.equal(normalizeFingerprint("AB:CD"), null);
+  assert.equal(normalizeFingerprint(""), null);
+  assert.equal(normalizeFingerprint("zz".repeat(32)), null);
+});
+
+test("frames round-trip at every length size, masked and not", () => {
+  for (const n of [0, 5, 125, 126, 200, 65535, 65536, 300000]) {
+    const payload = Buffer.alloc(n, 0x61);
+    for (const mask of [true, false]) {
+      const f = decodeFrame(encodeFrame(0x1, payload, { mask }));
+      assert.equal(f.opcode, 1);
+      assert.equal(f.fin, true);
+      assert.equal(f.payload.length, n);
+      assert.ok(f.payload.equals(payload));
+    }
+  }
+  // Incomplete frames wait for more bytes.
+  const full = encodeFrame(0x1, Buffer.from("hello"));
+  assert.equal(decodeFrame(full.subarray(0, 3)), null);
+});
+
+test("a wrong pin is refused before anything is sent", async (t) => {
+  const nas = await startFakeTrueNAS();
+  t.after(() => nas.close());
+  await assert.rejects(
+    connectWebSocket({ host: nas.host, port: nas.port, fingerprint: "00".repeat(32) }),
+    (e) => e instanceof PinError && e.fingerprint === nas.fingerprint && /doesn't match/.test(e.message)
+  );
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(nas.state.upgrades, 0, "no HTTP request may reach a NAS whose certificate doesn't match");
+  assert.equal(nas.state.calls.length, 0);
+});
+
+test("no pin at all is refused", async () => {
+  await assert.rejects(connectWebSocket({ host: "127.0.0.1", port: 1, fingerprint: "" }), PinError);
+});
+
+test("the right pin connects and messages flow", async (t) => {
+  const nas = await startFakeTrueNAS();
+  t.after(() => nas.close());
+  const c = await connectWebSocket({ host: nas.host, port: nas.port, fingerprint: nas.fingerprint });
+  assert.equal(c.info.fingerprint, nas.fingerprint);
+  const reply = new Promise((r) => c.once("message", r));
+  c.send(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "auth.login_with_api_key", params: ["nope"] }));
+  assert.deepEqual(JSON.parse(await reply), { jsonrpc: "2.0", id: 1, result: false });
+  c.close();
+});
+
+test("probeFingerprint shows the certificate without logging in", async (t) => {
+  const nas = await startFakeTrueNAS();
+  t.after(() => nas.close());
+  const info = await probeFingerprint({ host: nas.host, port: nas.port });
+  assert.equal(info.fingerprint, nas.fingerprint);
+  assert.equal(info.subject, "truenas.local");
+  assert.equal(nas.state.upgrades, 0);
+});
+
+test("a socket error after closing (as Windows does) doesn't crash", async (t) => {
+  const nas = await startFakeTrueNAS();
+  t.after(() => nas.close());
+  const c = await connectWebSocket({ host: nas.host, port: nas.port, fingerprint: nas.fingerprint });
+  c.close();
+  c.sock.emit("error", Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+  const c2 = await connectWebSocket({ host: nas.host, port: nas.port, fingerprint: nas.fingerprint });
+  c2.sock.emit("error", Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" })); // no listener, still open
+  assert.equal(c2.open, false);
+});
