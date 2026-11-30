@@ -1,0 +1,285 @@
+"use strict";
+/**
+ * TrueNAS JSON-RPC 2.0 client over the pinned WebSocket (core/wsclient.js).
+ *
+ * - Every method is checked against core/allowlist.js before it is sent.
+ * - Change methods are refused unless "Allow changes" is on.
+ * - The API key is sent only after the certificate pin matched, and never logged.
+ *
+ * Signing in (TrueNAS 25.10): auth.login_ex with mechanism API_KEY_PLAIN (needs the
+ * user name) is the current way; auth.login_with_api_key still works but is due to be
+ * removed in TrueNAS 27, so it's only a fallback.
+ */
+
+const { connectWebSocket, normalizeFingerprint, PinError } = require("./wsclient");
+const { classify } = require("./allowlist");
+
+class NasError extends Error {
+  constructor(message, extra = {}) {
+    super(message);
+    this.name = "NasError";
+    Object.assign(this, extra);
+  }
+}
+
+const JOB_DONE = new Set(["SUCCESS", "FAILED", "ABORTED"]);
+
+/** Turn a TrueNAS JSON-RPC error into a plain sentence. */
+function explain(method, err) {
+  const d = (err && err.data) || {};
+  const errname = d.errname || "";
+  const reason = String(d.reason || err.message || "unknown error").trim();
+  if (err.code === -32601) return new NasError(`This TrueNAS doesn't have ${method}. It may be a different TrueNAS version.`, { code: "METHOD_NOT_FOUND" });
+  if (errname === "ENOTAUTHENTICATED") return new NasError("TrueNAS says the connector isn't signed in.", { code: "ENOTAUTHENTICATED" });
+  if (errname === "EACCES" || errname === "EPERM" || /not authorized|permission denied/i.test(reason)) {
+    return new NasError(
+      `The Claude user's role in TrueNAS doesn't allow ${method}. Give that user a role that includes it (see docs/setup.md), or leave this out.`,
+      { code: "EACCES" }
+    );
+  }
+  if (err.code === -32602) {
+    const details = Array.isArray(d.extra) ? d.extra.map((x) => (Array.isArray(x) ? `${x[0]}: ${x[1]}` : String(x))).join("; ") : "";
+    return new NasError(`TrueNAS didn't accept the request for ${method}: ${details || reason}`, { code: "EINVAL" });
+  }
+  return new NasError(`TrueNAS: ${reason}`, { code: errname || "ERROR" });
+}
+
+function createClient({
+  host = "",
+  port = 443,
+  path = "/api/current",
+  fingerprint = "",
+  apiKey = "",
+  username = "",
+  allowChanges = false,
+  timeoutMs = 30000,
+  connect = connectWebSocket,
+  log = () => {},
+} = {}) {
+  host = String(host || "").trim().replace(/^wss?:\/\//i, "").replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+  let m;
+  if ((m = /^([^:[\]]+):(\d+)$/.exec(host))) {
+    host = m[1];
+    port = Number(m[2]);
+  } else if ((m = /^\[(.+)\](?::(\d+))?$/.exec(host))) {
+    host = m[1];
+    if (m[2]) port = Number(m[2]);
+  }
+  const pin = normalizeFingerprint(fingerprint);
+  let conn = null;
+  let connecting = null;
+  let nextId = 1;
+  const pending = new Map(); // id -> { resolve, reject, timer, method }
+  const listeners = new Set(); // (method, params) => void for notifications
+  let session = null; // { auth_method, fingerprint, cert }
+
+  function settingsProblem() {
+    if (!host) return "The NAS address is empty in the extension settings.";
+    if (!pin) return "The certificate fingerprint is missing in the extension settings. Run nas_connection_check to see the one the NAS presents.";
+    if (!apiKey) return "The API key is empty in the extension settings.";
+    return null;
+  }
+
+  function onMessage(text) {
+    let msg;
+    try {
+      msg = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (msg && msg.id !== undefined && msg.id !== null && pending.has(msg.id)) {
+      const p = pending.get(msg.id);
+      pending.delete(msg.id);
+      clearTimeout(p.timer);
+      if (msg.error) p.reject(explain(p.method, msg.error));
+      else p.resolve(msg.result);
+      return;
+    }
+    if (msg && msg.method) for (const l of listeners) l(msg.method, msg.params);
+  }
+
+  function dropConnection(reason) {
+    if (conn) {
+      const c = conn;
+      conn = null;
+      session = null;
+      try {
+        c.close();
+      } catch {
+        /* ignore */
+      }
+    }
+    for (const [id, p] of pending) {
+      clearTimeout(p.timer);
+      p.reject(new NasError(reason || "The connection to the NAS closed."));
+      pending.delete(id);
+    }
+  }
+
+  function rawCall(method, params = [], { timeout = timeoutMs } = {}) {
+    if (!conn || !conn.open) return Promise.reject(new NasError("Not connected to the NAS."));
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new NasError(`The NAS didn't answer ${method} within ${Math.round(timeout / 1000)} s.`));
+      }, timeout);
+      pending.set(id, { resolve, reject, timer, method });
+      conn.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+    });
+  }
+
+  async function login() {
+    if (username) {
+      try {
+        const r = await rawCall("auth.login_ex", [{ login_data: { mechanism: "API_KEY_PLAIN", username, api_key: apiKey, login_options: { user_info: false } } }]);
+        const type = r && r.response_type;
+        if (type === "SUCCESS") return "auth.login_ex";
+        if (type === "EXPIRED") throw new NasError("TrueNAS says the API key has expired. Make a new one (user menu → My API Keys) and put it in the extension settings.", { code: "EXPIRED" });
+        if (type === "OTP_REQUIRED") throw new NasError("TrueNAS wants a two-factor code for this user. Use a separate Claude user without two-factor for API keys.", { code: "OTP_REQUIRED" });
+        throw new NasError("TrueNAS didn't accept the API key and user name. Check both in the extension settings (the user name is the TrueNAS user the key belongs to).", { code: "AUTH_ERR" });
+      } catch (e) {
+        if (e.code !== "METHOD_NOT_FOUND") throw e;
+        log("auth.login_ex not available; using auth.login_with_api_key");
+      }
+    }
+    const ok = await rawCall("auth.login_with_api_key", [apiKey]);
+    if (ok !== true) throw new NasError("TrueNAS didn't accept the API key. Check it in the extension settings, and that it hasn't been revoked or expired.", { code: "AUTH_ERR" });
+    return "auth.login_with_api_key";
+  }
+
+  async function ensure() {
+    if (conn && conn.open && session) return session;
+    if (connecting) return connecting;
+    const problem = settingsProblem();
+    if (problem) throw new NasError(problem, { code: "SETTINGS" });
+    connecting = (async () => {
+      let c;
+      try {
+        c = await connect({ host, port, path, fingerprint: pin, timeoutMs: Math.min(timeoutMs, 15000) });
+      } catch (e) {
+        if (e instanceof PinError) throw new NasError(e.message, { code: "PIN_MISMATCH", seen_fingerprint: e.fingerprint });
+        throw new NasError(`Couldn't reach the NAS at ${host}:${port} (${e.code || e.message}). Is this PC on the office network and the NAS on?`, { code: "UNREACHABLE" });
+      }
+      conn = c;
+      c.on("message", onMessage);
+      c.on("close", () => {
+        if (conn === c) dropConnection("The connection to the NAS closed.");
+      });
+      c.on("error", (e) => log(`connection error: ${e.message}`));
+      try {
+        const auth_method = await login();
+        session = { auth_method, fingerprint: c.info.fingerprint, cert: c.info.cert };
+        return session;
+      } catch (e) {
+        dropConnection();
+        throw e;
+      }
+    })();
+    try {
+      return await connecting;
+    } finally {
+      connecting = null;
+    }
+  }
+
+  /** Call one allowed method. */
+  async function call(method, params = [], opts = {}) {
+    const kind = classify(method);
+    if (!kind || kind === "login") throw new NasError(`The connector isn't allowed to call ${method}.`, { code: "NOT_ALLOWED" });
+    if (kind === "change" && !allowChanges) {
+      throw new NasError('Changes are off. Turn on "Allow changes" in Claude → Settings → Extensions → TrueNAS → Configure, then try again.', { code: "CHANGES_OFF" });
+    }
+    if (method === "core.subscribe" && !/^app\.container_log_follow:/.test(String(params[0] || ""))) {
+      throw new NasError("The connector may only subscribe to app logs.", { code: "NOT_ALLOWED" });
+    }
+    await ensure();
+    return rawCall(method, params, opts);
+  }
+
+  /**
+   * Start a job method and follow it until it finishes. -> { id, state, result, error, progress }
+   * Throws if it fails, unless { allowFail: true }.
+   */
+  async function runJob(method, params = [], { timeout = 5 * 60 * 1000, interval = 1000, allowFail = false } = {}) {
+    const id = await call(method, params);
+    if (typeof id !== "number") throw new NasError(`TrueNAS didn't start a job for ${method}.`);
+    const start = Date.now();
+    for (;;) {
+      const jobs = await call("core.get_jobs", [[["id", "=", id]]]);
+      const j = Array.isArray(jobs) ? jobs[0] : null;
+      if (j && JOB_DONE.has(j.state)) {
+        const out = { id, state: j.state, result: j.result, error: j.error || null, progress: j.progress ? j.progress.description : null };
+        if (j.state !== "SUCCESS" && !allowFail) throw new NasError(`${method} ${j.state === "ABORTED" ? "was stopped" : "failed"}: ${j.error || "no reason given"}`, { code: "JOB_FAILED", job: out });
+        return out;
+      }
+      if (Date.now() - start > timeout) {
+        throw new NasError(`${method} is still running after ${Math.round(timeout / 1000)} s (job ${id}). Check the Jobs list in TrueNAS.`, { code: "JOB_TIMEOUT", job_id: id });
+      }
+      await new Promise((r) => setTimeout(r, interval));
+    }
+  }
+
+  /**
+   * Subscribe to an event, collect what arrives, unsubscribe.
+   * Stops after `idleMs` without new events or `maxMs` in all, or at `max` events.
+   */
+  async function collectEvents(event, { idleMs = 1500, maxMs = 10000, max = 2000 } = {}) {
+    await ensure();
+    const short = event.split(":")[0];
+    const got = [];
+    let ident = null;
+    let failure = null;
+    let wake = () => {};
+    let last = Date.now();
+    const listener = (method, params) => {
+      if (!params || typeof params.collection !== "string" || params.collection.split(":")[0] !== short) return;
+      if (method === "collection_update" && params.fields) {
+        got.push(params.fields);
+        last = Date.now();
+        if (got.length >= max) wake();
+      } else if (method === "notify_unsubscribed" && params.error) {
+        failure = new NasError(`TrueNAS: ${params.error.reason || "the log stream stopped"}`);
+        wake();
+      }
+    };
+    listeners.add(listener);
+    try {
+      ident = await call("core.subscribe", [event]);
+      const start = Date.now();
+      await new Promise((resolve) => {
+        wake = resolve;
+        const tick = setInterval(() => {
+          const now = Date.now();
+          if (now - last >= idleMs || now - start >= maxMs || got.length >= max || failure) {
+            clearInterval(tick);
+            resolve();
+          }
+        }, 100);
+        last = Date.now();
+      });
+    } finally {
+      listeners.delete(listener);
+      if (ident) await rawCall("core.unsubscribe", [ident]).catch(() => {});
+    }
+    if (failure && !got.length) throw failure;
+    return got;
+  }
+
+  return {
+    host,
+    port,
+    allowChanges,
+    hasPin: !!pin,
+    hasKey: !!apiKey,
+    username,
+    call,
+    runJob,
+    collectEvents,
+    ensure,
+    session: () => session,
+    close: () => dropConnection("closed"),
+  };
+}
+
+module.exports = { createClient, NasError, explain };
