@@ -67,3 +67,14 @@ test("probeFingerprint shows the certificate without logging in", async (t) => {
   assert.equal(info.subject, "truenas.local");
   assert.equal(nas.state.upgrades, 0);
 });
+
+test("a socket error after closing (as Windows does) doesn't crash", async (t) => {
+  const nas = await startFakeTrueNAS();
+  t.after(() => nas.close());
+  const c = await connectWebSocket({ host: nas.host, port: nas.port, fingerprint: nas.fingerprint });
+  c.close();
+  c.sock.emit("error", Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+  const c2 = await connectWebSocket({ host: nas.host, port: nas.port, fingerprint: nas.fingerprint });
+  c2.sock.emit("error", Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" })); // no listener, still open
+  assert.equal(c2.open, false);
+});

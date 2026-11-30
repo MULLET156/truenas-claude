@@ -165,7 +165,12 @@ class WsConnection extends EventEmitter {
     this._frag = null; // { opcode, parts: [], size }
     sock.on("data", (d) => this._onData(d));
     sock.on("close", () => this._closed());
-    sock.on("error", (e) => this.emit("error", e));
+    // Errors after we've closed (Windows often resets the socket) don't matter, and an
+    // error with nobody listening must not crash the extension.
+    sock.on("error", (e) => {
+      if (this.open && this.listenerCount("error")) this.emit("error", e);
+      this._closed();
+    });
     sock.setNoDelay(true);
   }
 
@@ -186,6 +191,12 @@ class WsConnection extends EventEmitter {
     this._closed();
   }
 
+  _fail(err) {
+    if (this.open && this.listenerCount("error")) this.emit("error", err);
+    this.sock.destroy();
+    this._closed();
+  }
+
   _closed() {
     if (!this.open) return;
     this.open = false;
@@ -198,8 +209,7 @@ class WsConnection extends EventEmitter {
       const f = decodeFrame(this._buf);
       if (f === null) return;
       if (f.error) {
-        this.emit("error", new Error(f.error));
-        this.sock.destroy();
+        this._fail(new Error(f.error));
         return;
       }
       this._buf = this._buf.subarray(f.length);
@@ -232,8 +242,7 @@ class WsConnection extends EventEmitter {
       this._frag.parts.push(payload);
       this._frag.size += payload.length;
       if (this._frag.size > MAX_MESSAGE) {
-        this.emit("error", new Error("message too large"));
-        this.sock.destroy();
+        this._fail(new Error("message too large"));
         return;
       }
       if (fin) {
