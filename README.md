@@ -66,4 +66,6 @@ npm run build   # dist/truenas.mcpb and dist/SHA256SUMS
 
 The layout is `core/` (WebSocket client with pinning, JSON-RPC client, allow list, redaction, tools, MCP over stdio, update check), `extension/` (manifest and entry point) and `test/` (a fake TrueNAS server and a throw-away certificate made in memory). See [CLAUDE.md](CLAUDE.md) for the working rules.
 
-License: MIT.
+## License
+
+Copyright © 2026 Ryan A. Millet. **All rights reserved.** The code is public so it can be read, but it may not be copied, changed, sold or used without written permission. See [LICENSE](LICENSE).

@@ -2,7 +2,7 @@
   "name": "truenas-claude",
   "version": "0.1.0",
   "description": "Connect Claude to a TrueNAS SCALE box (desktop extension) over the JSON-RPC WebSocket API, with certificate pinning. No dependencies.",
-  "license": "MIT",
+  "license": "UNLICENSED",
   "author": "Ryan Millet",
   "homepage": "https://github.com/MULLET156/truenas-claude",
   "repository": { "type": "git", "url": "https://github.com/MULLET156/truenas-claude.git" },

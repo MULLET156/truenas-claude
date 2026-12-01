@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **License changed to "All rights reserved"** (Ryan, 2026-12-01). From the next release on, the code may be read but not copied, changed, sold or used without written permission. Earlier releases keep the MIT license they were published with.
+
 ## 0.1.0 — 2026-11-29
 
 First version, for TrueNAS SCALE 25.10 (checked against the 25.10.8 source).
