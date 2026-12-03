@@ -64,7 +64,7 @@ test("probeFingerprint shows the certificate without logging in", async (t) => {
   t.after(() => nas.close());
   const info = await probeFingerprint({ host: nas.host, port: nas.port });
   assert.equal(info.fingerprint, nas.fingerprint);
-  assert.equal(info.subject, "truenas.local");
+  assert.equal(info.subject, "localhost");
   assert.equal(nas.state.upgrades, 0);
 });
 
@@ -77,4 +77,24 @@ test("a socket error after closing (as Windows does) doesn't crash", async (t) =
   const c2 = await connectWebSocket({ host: nas.host, port: nas.port, fingerprint: nas.fingerprint });
   c2.sock.emit("error", Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" })); // no listener, still open
   assert.equal(c2.open, false);
+});
+
+test("certWarnings: TrueNAS's own certificate is fine; a router's expired one is flagged", () => {
+  const { certWarnings } = require("../core/wsclient");
+  const now = Date.UTC(2026, 11, 2);
+  assert.deepEqual(certWarnings({ subject: "localhost", issuer: "localhost", valid_from: "May  2 18:14:41 2026 GMT", valid_to: "Jun  3 18:14:41 2027 GMT" }, { now }), []);
+  assert.deepEqual(certWarnings({ subject: "truenas.local", issuer: "TrueNAS", valid_to: "Jun  3 18:14:41 2027 GMT" }, { now }), []);
+  assert.deepEqual(certWarnings({ subject: "nas.example.org", issuer: "R11", valid_to: "Jun  3 18:14:41 2027 GMT" }, { now, expectedName: "nas.example.org" }), [], "a certificate naming the address is plausible");
+  const w = certWarnings({ subject: "arista.example.com", issuer: "www.untangle.com", valid_from: "Dec 23 18:44:57 2022 GMT", valid_to: "Mar 23 18:44:57 2025 GMT" }, { now, expectedName: "mullet156.duckdns.org" });
+  assert.equal(w.length, 2);
+  assert.match(w[0], /expired on 2025-03-23/);
+  assert.match(w[1], /doesn't look like a TrueNAS certificate.*arista\.example\.com.*untangle/);
+});
+
+test("connection errors are explained in plain words", () => {
+  const { explainConnectError } = require("../core/wsclient");
+  assert.match(explainConnectError({ code: "ERR_SSL_WRONG_VERSION_NUMBER" }, "home.example.org", 80), /without encryption.*port 80 is plain http/);
+  assert.match(explainConnectError({ code: "ECONNREFUSED" }, "h", 443), /Nothing at h is listening on port 443/);
+  assert.match(explainConnectError({ code: "ENOTFOUND" }, "h", 443), /couldn't be looked up/);
+  assert.match(explainConnectError({ message: "No answer from h:443 within 8 s." }, "h", 443), /VPN or Tailscale/);
 });

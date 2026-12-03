@@ -17,10 +17,11 @@ const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_MESSAGE = 32 * 1024 * 1024; // a TrueNAS answer bigger than this is refused
 
 class PinError extends Error {
-  constructor(message, fingerprint) {
+  constructor(message, fingerprint, cert = null) {
     super(message);
     this.name = "PinError";
     this.fingerprint = fingerprint; // what the NAS actually presented
+    this.cert = cert; // its name, issuer and dates (describeCert), when known
   }
 }
 
@@ -70,12 +71,54 @@ function describeCert(cert) {
     fingerprint: fingerprintOf(cert.raw),
     subject: cert.subject && (cert.subject.CN || cert.subject.O) ? cert.subject.CN || cert.subject.O : null,
     issuer: cert.issuer && (cert.issuer.CN || cert.issuer.O) ? cert.issuer.CN || cert.issuer.O : null,
+    ...(cert.subject && cert.subject.O && cert.subject.CN ? { organization: cert.subject.O } : {}),
+    ...(cert.subjectaltname ? { alt_names: String(cert.subjectaltname) } : {}),
     valid_from: cert.valid_from || null,
     valid_to: cert.valid_to || null,
   };
 }
 
+// Words found in TrueNAS's own self-signed certificates ("localhost", "TrueNAS", iXsystems; FreeNAS on old boxes).
+const TRUENAS_CERT = /localhost|truenas|freenas|ixsystems|ix-?systems|\bix\b/i;
+
+/**
+ * Reasons a certificate may not be the NAS's own (Ryan, 2026-12-02: a router answered on
+ * the NAS's internet address with an expired "untangle" certificate). [] when it looks fine.
+ * expectedName: the address used (a certificate naming it counts as plausible: someone may
+ * have installed their own certificate for the NAS).
+ */
+function certWarnings(info, { now = Date.now(), expectedName = "" } = {}) {
+  if (!info) return [];
+  const out = [];
+  const to = Date.parse(info.valid_to || "");
+  const from = Date.parse(info.valid_from || "");
+  if (Number.isFinite(to) && to < now) out.push(`This certificate expired on ${new Date(to).toISOString().slice(0, 10)}. TrueNAS keeps its own certificate current, so an expired one usually means another device answered.`);
+  if (Number.isFinite(from) && from > now) out.push(`This certificate isn't valid until ${new Date(from).toISOString().slice(0, 10)}. Check the date and time on this PC and on the device.`);
+  const text = [info.subject, info.issuer, info.organization, info.alt_names].filter(Boolean).join(" ");
+  const name = String(expectedName || "").toLowerCase();
+  const namesAddress = name && text.toLowerCase().includes(name);
+  if (!TRUENAS_CERT.test(text) && !namesAddress) {
+    out.push(`This doesn't look like a TrueNAS certificate (it's for "${info.subject || "?"}", issued by "${info.issuer || "?"}"). It may be a router, firewall or other device answering at this address, not the NAS.`);
+  }
+  return out;
+}
+
 const isIp = (h) => /^[\d.]+$/.test(h) || h.includes(":");
+
+/** A connection error in plain words. */
+function explainConnectError(e, host, port) {
+  const code = (e && e.code) || "";
+  const msg = String((e && e.message) || "");
+  if (/WRONG_VERSION_NUMBER|wrong version number|EPROTO|packet length too long|unknown protocol/i.test(code + " " + msg)) {
+    return `${host}:${port} answered without encryption (plain web, http), so it isn't TrueNAS's secure API. TrueNAS's API uses https, normally port 443: leave the port off the address${port === 80 ? " (port 80 is plain http)" : ""}.`;
+  }
+  if (code === "ECONNREFUSED") return `Nothing at ${host} is listening on port ${port}. Is that the right address and port, and is the NAS on?`;
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") return `The name ${host} couldn't be looked up. Check the address for typos.`;
+  if (code === "EHOSTUNREACH" || code === "ENETUNREACH") return `${host} can't be reached from this PC's network. If it's at another place, this PC needs a VPN (or Tailscale) to that network.`;
+  if (code === "ECONNRESET") return `${host}:${port} closed the connection straight away; it may not be a TrueNAS, or something in between blocks it.`;
+  if (/No answer/.test(msg) || code === "ETIMEDOUT") return `No answer from ${host}:${port}. The NAS may be off, or not reachable from this network (another place needs a VPN or Tailscale).`;
+  return `Couldn't reach ${host}:${port} (${code || msg}).`;
+}
 
 /**
  * Connect, check the pin, do the WebSocket handshake. Resolves with a WsConnection.
@@ -111,7 +154,8 @@ function connectWebSocket({ host, port = 443, path = "/api/current", fingerprint
           new PinError(
             "The NAS's certificate doesn't match the fingerprint in the settings, so nothing was sent. " +
               "If the certificate was changed on purpose (for example renewed in TrueNAS), copy the new fingerprint into the settings; otherwise something on the network may be pretending to be the NAS.",
-            seen
+            seen,
+            describeCert(cert)
           )
         );
       }
@@ -315,4 +359,4 @@ function decodeFrame(buf) {
   return { fin, opcode, payload, length: off + len };
 }
 
-module.exports = { connectWebSocket, probeFingerprint, normalizeFingerprint, fingerprintOf, encodeFrame, decodeFrame, PinError, WS_GUID };
+module.exports = { certWarnings, explainConnectError, describeCert, connectWebSocket, probeFingerprint, normalizeFingerprint, fingerprintOf, encodeFrame, decodeFrame, PinError, WS_GUID };

@@ -45,17 +45,16 @@ function utcTime(d) {
 }
 const name = (cn) => seq(set(seq(oid("2.5.4.3"), tlv(0x0c, Buffer.from(cn, "utf8")))));
 
-function selfSigned(cn = "truenas-test") {
+function selfSigned(cn = "truenas-test", { issuer = cn, notBefore = Date.now() - 365 * 86400000, notAfter = Date.now() + 365 * 86400000 } = {}) {
   const { publicKey, privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
   const spki = publicKey.export({ type: "spki", format: "der" });
   const alg = seq(oid("1.2.840.10045.4.3.2")); // ecdsa-with-SHA256
-  const now = Date.now();
   const tbs = seq(
     tlv(0xa0, int(Buffer.from([2]))), // v3
     int(crypto.randomBytes(8)),
     alg,
-    name(cn),
-    seq(utcTime(new Date(now - 60000)), utcTime(new Date(now + 86400000))),
+    name(issuer),
+    seq(utcTime(new Date(notBefore)), utcTime(new Date(notAfter))),
     name(cn),
     spki
   );

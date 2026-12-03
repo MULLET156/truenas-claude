@@ -11,7 +11,7 @@
 
 const crypto = require("node:crypto");
 const { NasError } = require("./truenas");
-const { probeFingerprint, normalizeFingerprint } = require("./wsclient");
+const { probeFingerprint, normalizeFingerprint, certWarnings, explainConnectError } = require("./wsclient");
 const { redact, redactText } = require("./redact");
 const { isGenericReadable, splitMethod, REPLICATION_SAFE_FIELDS } = require("./allowlist");
 const { filterEvents, formatLine } = require("./logs");
@@ -203,17 +203,26 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
           try {
             cert = await probeFingerprint({ host: nas.host, port: nas.port });
           } catch (e) {
-            return { connected: false, settings, problem: `Couldn't reach ${nas.host}:${nas.port} (${e.code || e.message}).` };
+            return { connected: false, settings, problem: explainConnectError(e, nas.host, nas.port) };
           }
+          const warnings = certWarnings(cert, { now: now().getTime(), expectedName: nas.host });
           return {
             connected: false,
             settings,
             problem: "No certificate fingerprint in the settings yet, so the API key was NOT sent.",
             nas_certificate: cert,
-            next_step:
-              "Check this fingerprint is really the NAS's: on this PC open https://" +
-              nas.host +
-              " in Chrome, click the icon left of the address → Certificate details → SHA-256 fingerprint, and compare. If they match, copy it into Claude → Settings → Extensions → TrueNAS → Configure → Certificate fingerprint.",
+            ...(warnings.length
+              ? {
+                  warnings,
+                  next_step:
+                    "Do NOT paste this fingerprint into the settings: it probably isn't the NAS. Check the address: the NAS's own address on its network (or its VPN/Tailscale name), not a router's internet address. Only if you're sure this is the NAS (for example you installed your own certificate on it) compare it in Chrome and paste it.",
+                }
+              : {
+                  next_step:
+                    "Check this fingerprint is really the NAS's: on this PC open https://" +
+                    nas.host +
+                    " in Chrome, click the icon left of the address → Certificate details → SHA-256 fingerprint, and compare. If they match, copy it into Claude → Settings → Extensions → TrueNAS → Configure → Certificate fingerprint.",
+                }),
           };
         }
         let s;
@@ -221,7 +230,15 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
           s = await nas.ensure();
         } catch (e) {
           if (e.code === "PIN_MISMATCH") {
-            return { connected: false, settings, problem: e.message, nas_presented_fingerprint: e.seen_fingerprint || null };
+            const warnings = certWarnings(e.seen_cert, { now: now().getTime(), expectedName: nas.host });
+            return {
+              connected: false,
+              settings,
+              problem: e.message,
+              nas_presented_fingerprint: e.seen_fingerprint || null,
+              ...(e.seen_cert ? { nas_presented_certificate: e.seen_cert } : {}),
+              ...(warnings.length ? { warnings, next_step: "Don't replace the fingerprint in the settings with this one: the certificate that answered doesn't look like the NAS's." } : {}),
+            };
           }
           return { connected: false, settings, problem: e.message };
         }
@@ -251,6 +268,9 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
             ? { note: "Signed in the older way (auth.login_with_api_key), which TrueNAS 27 removes. Fill in the TrueNAS user name in the settings to use auth.login_ex." }
             : {}),
           certificate: { fingerprint: s.fingerprint, ...(s.cert ? { valid_to: s.cert.valid_to } : {}) },
+          ...(s.cert && Date.parse(s.cert.valid_to) < now().getTime()
+            ? { certificate_warning: `The NAS's certificate expired on ${new Date(Date.parse(s.cert.valid_to)).toISOString().slice(0, 10)}. The connection is still pinned and safe, but renew it in TrueNAS (Credentials → Certificates) and then paste the new fingerprint.` }
+            : {}),
         };
       },
     },
