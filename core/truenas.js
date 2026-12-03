@@ -132,15 +132,17 @@ function createClient({
   async function login() {
     if (username) {
       try {
-        const r = await rawCall("auth.login_ex", [{ login_data: { mechanism: "API_KEY_PLAIN", username, api_key: apiKey, login_options: { user_info: false } } }]);
+        // JSON-RPC params are positional: params[0] IS login_data (AuthLoginExArgs, api/v25_10_5/auth.py).
+        const r = await rawCall("auth.login_ex", [{ mechanism: "API_KEY_PLAIN", username, api_key: apiKey, login_options: { user_info: false } }]);
         const type = r && r.response_type;
         if (type === "SUCCESS") return "auth.login_ex";
         if (type === "EXPIRED") throw new NasError("TrueNAS says the API key has expired. Make a new one (user menu → My API Keys) and put it in the extension settings.", { code: "EXPIRED" });
         if (type === "OTP_REQUIRED") throw new NasError("TrueNAS wants a two-factor code for this user. Use a separate Claude user without two-factor for API keys.", { code: "OTP_REQUIRED" });
         throw new NasError("TrueNAS didn't accept the API key and user name. Check both in the extension settings (the user name is the TrueNAS user the key belongs to).", { code: "AUTH_ERR" });
       } catch (e) {
-        if (e.code !== "METHOD_NOT_FOUND") throw e;
-        log("auth.login_ex not available; using auth.login_with_api_key");
+        // A TrueNAS without login_ex, or one that wants it in another shape: use the older sign-in.
+        if (e.code !== "METHOD_NOT_FOUND" && e.code !== "EINVAL") throw e;
+        log(`auth.login_ex ${e.code === "EINVAL" ? "refused the request" : "not available"}; using auth.login_with_api_key`);
       }
     }
     const ok = await rawCall("auth.login_with_api_key", [apiKey]);

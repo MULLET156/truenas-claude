@@ -189,8 +189,12 @@ async function startFakeTrueNAS(opts = {}) {
   const callError = (errname, reason, errno = 22) => err(-32001, "Method call error", { error: errno, errname, reason, extra: null });
 
   const handlers = {
-    "auth.login_ex": ([{ login_data: d }], sess) => {
+    "auth.login_ex": ([d], sess) => {
       if (!state.loginExists) return { error: err(-32601, "Method does not exist") };
+      // Validated like TrueNAS 25.10 (AuthLoginExArgs): params[0] is login_data itself.
+      if (opts.loginExInvalid || !d || typeof d !== "object" || !d.mechanism) {
+        return { error: err(-32602, "Invalid params", { error: 22, errname: "EINVAL", reason: "Field required", extra: [["auth.login_ex.login_data.mechanism", "Field required", 22]] }) };
+      }
       if (d.mechanism === "API_KEY_PLAIN" && d.username === USER && d.api_key === API_KEY) {
         sess.authed = true;
         return { result: { response_type: "SUCCESS", user_info: null, authenticator: "LEVEL_1" } };

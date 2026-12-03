@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1 — 2026-12-02
+
+- **Fix: signing in failed on the real TrueNAS** ("auth.login_ex: … Field required"). The connector wrapped the sign-in details one level too deep (`{login_data: {…}}` instead of `{…}`; JSON-RPC parameters are positional). The fake TrueNAS used in the tests now checks this the way TrueNAS 25.10 does. If `auth.login_ex` ever refuses the request again, the connector falls back to `auth.login_with_api_key` instead of stopping.
+
 ## 0.2.0 — 2026-12-02
 
 For troubleshooting the Dental Office Suite (one TrueNAS app, `dental-office-suite`, with one container per part), and the connector now keeps itself up to date.
