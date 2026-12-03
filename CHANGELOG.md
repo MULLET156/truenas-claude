@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1 — 2026-12-02
+
+- **Fix: `nas_datasets` said an encrypted dataset wasn't encrypted** (issue #7). TrueNAS fills in `encrypted`, `encryption_root`, `key_loaded`/`locked` and `mountpoint` only when the matching ZFS properties (`encryption`, `encryptionroot`, `keystatus`, `keyformat`, `mountpoint`) are asked for, and the connector didn't ask. It does now, and each dataset also shows **`encryption_root`** (which dataset holds the key) and **`locked`**. When TrueNAS doesn't say, these show as unknown (`null`), not `false`. The fake TrueNAS in the tests now leaves out fields that weren't asked for, like the real one, and a test checks an encrypted dataset under an unencrypted parent.
+
 ## 0.3.0 — 2026-12-02
 
 - **Several TrueNAS boxes, each with a codename.** Claude Desktop's settings form can't add fields on demand, so there are ready-made slots. The original settings are this TrueNAS (codename `office` unless renamed), and **TrueNAS host 2, 3 and 4** each take a codename, address, user name, API key (Windows secure storage), certificate fingerprint and their own **allow changes**. Fill one in to add a box.

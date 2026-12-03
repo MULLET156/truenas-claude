@@ -124,7 +124,43 @@ function suiteLogs(nowMs) {
 }
 
 const p = (bytes) => ({ parsed: bytes, rawvalue: String(bytes), value: `${bytes}B`, source: "NONE" });
-const ds = (id, used) => ({ id, type: "FILESYSTEM", name: id, pool: id.split("/")[0], encrypted: false, encryption_root: null, key_loaded: false, locked: false, mountpoint: `/mnt/${id}`, used: p(used), available: p(5e12), usedbysnapshots: p(1000), quota: p(0), refquota: p(0), compressratio: { parsed: 1.5, rawvalue: "1.50", value: "1.50x", source: "NONE" } });
+// A dataset's ZFS properties; pool.dataset.query turns only the requested ones into fields (see datasetRow).
+const ds = (id, used, { encryptionRoot = null, keyLoaded = true } = {}) => ({
+  id,
+  type: "FILESYSTEM",
+  name: id,
+  pool: id.split("/")[0],
+  zfs: {
+    used: p(used),
+    available: p(5e12),
+    usedbysnapshots: p(1000),
+    quota: p(0),
+    refquota: p(0),
+    compressratio: { parsed: 1.5, rawvalue: "1.50", value: "1.50x", source: "NONE" },
+    mountpoint: `/mnt/${id}`,
+    encryption: encryptionRoot ? "aes-256-gcm" : "off",
+    encryptionroot: encryptionRoot,
+    keystatus: encryptionRoot ? (keyLoaded ? "available" : "unavailable") : null,
+    keyformat: encryptionRoot ? "hex" : "none",
+  },
+});
+
+/**
+ * Like TrueNAS 25.10 (plugins/pool_/dataset.py): with extra.properties, only those ZFS properties
+ * are read, and encrypted/encryption_root/key_loaded/locked/mountpoint appear only when theirs were.
+ */
+function datasetRow(d, properties) {
+  const want = (k) => !properties || properties.includes(k);
+  const row = { id: d.id, type: d.type, name: d.name, pool: d.pool };
+  for (const k of ["used", "available", "usedbysnapshots", "quota", "refquota", "compressratio"]) if (want(k)) row[k] = d.zfs[k];
+  if (want("mountpoint")) row.mountpoint = d.zfs.mountpoint;
+  if (want("encryption")) row.encrypted = d.zfs.encryption !== "off";
+  if (want("encryptionroot")) row.encryption_root = d.zfs.encryptionroot;
+  if (want("keystatus")) row.key_loaded = d.zfs.keystatus === "available";
+  if (want("keyformat")) row.key_format = { value: d.zfs.keyformat.toUpperCase() };
+  if ("encrypted" in row && "key_loaded" in row) row.locked = row.encrypted && !row.key_loaded;
+  return row;
+}
 const snap = (dataset, name, txg, creation) => ({ id: `${dataset}@${name}`, name: `${dataset}@${name}`, snapshot_name: name, dataset, pool: dataset.split("/")[0], type: "SNAPSHOT", createtxg: String(txg), properties: { creation: { parsed: creation, rawvalue: String(creation), value: "date", source: "NONE" }, used: { parsed: 4096, rawvalue: "4096", value: "4K", source: "NONE" } } });
 
 /** Apply TrueNAS-style query filters ([[field, op, value], …]) to rows. */
@@ -150,7 +186,7 @@ async function startFakeTrueNAS(opts = {}) {
     loginExists: opts.loginEx !== false,
     deny: new Set(opts.deny || []),
     apps: [...baseApps(), ...(opts.noSuite ? [] : [suiteApp()])],
-    datasets: [ds("TDCPOOL", 2e12), ds("TDCPOOL/APPS", 1e9), ds("TDCPOOL/APPS/opendental-gateway", 5e6), ds("TDCPOOL/APPSX", 1), ds("TDCPOOL/dental-office-suite", 3e9)],
+    datasets: [ds("TDCPOOL", 2e12), ds("TDCPOOL/APPS", 1e9), ds("TDCPOOL/APPS/opendental-gateway", 5e6), ds("TDCPOOL/APPSX", 1), ds("TDCPOOL/dental-office-suite", 3e9), ds("TDCPOOL/APPS/dental-office-suite", 2e9, { encryptionRoot: "TDCPOOL/APPS/dental-office-suite" }), ds("TDCPOOL/APPS/dental-office-suite/gateway", 1e6, { encryptionRoot: "TDCPOOL/APPS/dental-office-suite" }), ds("TDCPOOL/APPS/locked-one", 1e6, { encryptionRoot: "TDCPOOL/APPS/locked-one", keyLoaded: false })],
     snapshots: [
       snap("TDCPOOL/APPS", "auto-1", 100, 1764300000),
       snap("TDCPOOL/APPS/opendental-gateway", "auto-2", 205, 1764400000),
@@ -236,12 +272,12 @@ async function startFakeTrueNAS(opts = {}) {
       ],
     }),
     "pool.query": () => ({ result: [{ id: 1, name: "TDCPOOL", guid: "1", status: "ONLINE", path: "/mnt/TDCPOOL", healthy: true, warning: false, status_code: "OK", status_detail: null, size: 4e12, allocated: 1e12, free: 3e12, scan: { function: "SCRUB", state: "FINISHED", end_time: { $date: 1764000000000 }, errors: 0 } }] }),
-    "pool.dataset.query": ([filters = []]) => ({ result: filterRows(state.datasets, filters) }),
+    "pool.dataset.query": ([filters = [], options = {}]) => ({ result: filterRows(state.datasets, filters).map((d) => datasetRow(d, options.extra && options.extra.properties)) }),
     "pool.dataset.create": ([data]) => {
       if (data.share_type !== "APPS") return { error: callError("EINVAL", "expected APPS preset in tests") };
       const d = ds(data.name, 0);
       state.datasets.push(d);
-      return { result: d };
+      return { result: datasetRow(d) };
     },
     "pool.snapshot.query": ([filters = []]) => ({ result: filterRows(state.snapshots, filters) }),
     "pool.snapshot.create": ([data]) => {
