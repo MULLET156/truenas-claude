@@ -1,6 +1,6 @@
 {
   "name": "truenas-claude",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Connect Claude to a TrueNAS SCALE box (desktop extension) over the JSON-RPC WebSocket API, with certificate pinning. No dependencies.",
   "license": "UNLICENSED",
   "author": "Ryan Millet",

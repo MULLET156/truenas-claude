@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.2 — 2026-12-02
+
+- **Warns when the certificate isn't the NAS's** (Ryan, 2026-12-02: a router answered on the home NAS's internet address with an expired Untangle certificate, and the old advice said to compare and paste). Before showing a fingerprint, `nas_connection_check` checks whether the certificate is **expired** or **not valid yet**, and whether it **looks like TrueNAS's own** ("localhost", "TrueNAS", iXsystems, or a certificate naming the address used). If not, it lists the warnings and says **not to paste the fingerprint**. A pinned box whose certificate has expired still connects (the pin is what makes it safe), with a reminder to renew it.
+- **Connection errors in plain words:** port 80 / plain http ("answered without encryption… leave the port off"), nothing listening, name not found, unreachable network (needs a VPN or Tailscale), no answer.
+
 ## 0.3.1 — 2026-12-02
 
 - **Fix: `nas_datasets` said an encrypted dataset wasn't encrypted** (issue #7). TrueNAS fills in `encrypted`, `encryption_root`, `key_loaded`/`locked` and `mountpoint` only when the matching ZFS properties (`encryption`, `encryptionroot`, `keystatus`, `keyformat`, `mountpoint`) are asked for, and the connector didn't ask. It does now, and each dataset also shows **`encryption_root`** (which dataset holds the key) and **`locked`**. When TrueNAS doesn't say, these show as unknown (`null`), not `false`. The fake TrueNAS in the tests now leaves out fields that weren't asked for, like the real one, and a test checks an encrypted dataset under an unencrypted parent.

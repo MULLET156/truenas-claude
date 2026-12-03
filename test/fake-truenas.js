@@ -177,7 +177,8 @@ function filterRows(rows, filters = []) {
 }
 
 async function startFakeTrueNAS(opts = {}) {
-  const cert = selfSigned("truenas.local");
+  // opts.cert: { cn, issuer, notBefore, notAfter } to play another device (e.g. a router).
+  const cert = opts.cert ? selfSigned(opts.cert.cn, opts.cert) : selfSigned("localhost");
   const nowMs = opts.nowMs ?? Date.now();
   const state = {
     calls: [], // { method, params, authed }

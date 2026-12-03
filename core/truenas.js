@@ -11,7 +11,7 @@
  * removed in TrueNAS 27, so it's only a fallback.
  */
 
-const { connectWebSocket, normalizeFingerprint, PinError } = require("./wsclient");
+const { connectWebSocket, normalizeFingerprint, PinError, explainConnectError } = require("./wsclient");
 const { classify, REPLICATION_SAFE_FIELDS } = require("./allowlist");
 
 class NasError extends Error {
@@ -160,8 +160,8 @@ function createClient({
       try {
         c = await connect({ host, port, path, fingerprint: pin, timeoutMs: Math.min(timeoutMs, 15000) });
       } catch (e) {
-        if (e instanceof PinError) throw new NasError(e.message, { code: "PIN_MISMATCH", seen_fingerprint: e.fingerprint });
-        throw new NasError(`Couldn't reach the NAS at ${host}:${port} (${e.code || e.message}). Is this PC on the office network and the NAS on?`, { code: "UNREACHABLE" });
+        if (e instanceof PinError) throw new NasError(e.message, { code: "PIN_MISMATCH", seen_fingerprint: e.fingerprint, seen_cert: e.cert });
+        throw new NasError(explainConnectError(e, host, port), { code: "UNREACHABLE" });
       }
       conn = c;
       c.on("message", onMessage);

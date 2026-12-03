@@ -390,3 +390,28 @@ test("nas_datasets: an encrypted child under an unencrypted parent shows as encr
   assert.equal(by["TDCPOOL/APPS/locked-one"].locked, true);
   assert.equal(by["TDCPOOL/APPS/dental-office-suite"].mountpoint, "/mnt/TDCPOOL/APPS/dental-office-suite");
 });
+
+test("nas_connection_check warns and says not to paste when a router answers instead of the NAS", async (t) => {
+  const { nas, run } = await setup(t, { client: { fingerprint: "" }, fake: { cert: { cn: "arista.example.com", issuer: "www.untangle.com", notBefore: Date.UTC(2022, 11, 23), notAfter: Date.UTC(2025, 2, 23) } } });
+  const r = await run("nas_connection_check");
+  assert.equal(r.connected, false);
+  assert.equal(r.nas_certificate.subject, "arista.example.com");
+  assert.equal(r.warnings.length, 2);
+  assert.match(r.next_step, /^Do NOT paste this fingerprint/);
+  assert.equal(nas.state.calls.length, 0);
+});
+
+test("nas_connection_check: a pinned NAS whose certificate expired still connects, with a warning", async (t) => {
+  const { run } = await setup(t, { fake: { cert: { cn: "localhost", notBefore: Date.UTC(2020, 0, 1), notAfter: Date.UTC(2021, 0, 1) } } });
+  const r = await run("nas_connection_check");
+  assert.equal(r.connected, true);
+  assert.match(r.certificate_warning, /expired on 2021-01-01/);
+});
+
+test("nas_connection_check: a different device behind a pinned address is shown with warnings", async (t) => {
+  const { run } = await setup(t, { client: { fingerprint: "44".repeat(32) }, fake: { cert: { cn: "arista.example.com", issuer: "www.untangle.com" } } });
+  const r = await run("nas_connection_check");
+  assert.equal(r.nas_presented_certificate.issuer, "www.untangle.com");
+  assert.match(r.warnings.join(" "), /doesn't look like a TrueNAS certificate/);
+  assert.match(r.next_step, /Don't replace the fingerprint/);
+});

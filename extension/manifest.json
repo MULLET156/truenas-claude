@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "truenas",
   "display_name": "TrueNAS",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Let Claude check and care for the office TrueNAS box: health, alerts, pools, space, snapshots, apps and app logs, with a one-call check of the Dental Office Suite and its backups. Changes (restart or update an app, install an app from YAML, make a dataset or snapshot) only with \"Allow changes\". Independent project, not affiliated with iXsystems.",
   "long_description": "Talks to TrueNAS SCALE 25.10 over its JSON-RPC WebSocket API (wss://<NAS>/api/current), the API that replaces the old REST API. The connection is pinned to the NAS's own certificate: the API key is sent only after the certificate matches the fingerprint in the settings. Read-only unless you turn on \"Allow changes\", and Claude asks before each change. There's no \"call any method\" tool, nothing reads files on the NAS, and anything that looks like a key, token or password is hidden from results and logs.",
   "author": {
