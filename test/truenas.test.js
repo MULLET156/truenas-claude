@@ -17,7 +17,9 @@ test("signs in with auth.login_ex when the user name is set", async (t) => {
   assert.equal(info.version, "25.10.8");
   assert.equal(c.session().auth_method, "auth.login_ex");
   assert.deepEqual(nas.methods().slice(0, 2), ["auth.login_ex", "system.info"]);
-  const login = nas.state.calls[0].params[0].login_data;
+  const login = nas.state.calls[0].params[0];
+  assert.equal(nas.state.calls[0].params.length, 1);
+  assert.equal(login.login_data, undefined, "params[0] is login_data itself, not wrapped");
   assert.equal(login.mechanism, "API_KEY_PLAIN");
   assert.equal(login.username, "claude");
 });
@@ -28,6 +30,16 @@ test("falls back to auth.login_with_api_key when login_ex doesn't exist", async 
   t.after(() => (c.close(), nas.close()));
   await c.call("system.info");
   assert.equal(c.session().auth_method, "auth.login_with_api_key");
+});
+
+test("if login_ex refuses the request, the older sign-in is used", async (t) => {
+  const nas = await startFakeTrueNAS({ loginExInvalid: true });
+  const c = client(nas);
+  t.after(() => (c.close(), nas.close()));
+  const info = await c.call("system.info");
+  assert.equal(info.version, "25.10.8");
+  assert.equal(c.session().auth_method, "auth.login_with_api_key");
+  assert.deepEqual(nas.methods().slice(0, 2), ["auth.login_ex", "auth.login_with_api_key"]);
 });
 
 test("uses the older sign-in when no user name is set", async (t) => {
