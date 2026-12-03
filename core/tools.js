@@ -19,6 +19,51 @@ const { filterEvents, formatLine } = require("./logs");
 const SUITE_APP = "dental-office-suite";
 const LOG_STATES = ["RUNNING", "CRASHED", "DEPLOYING"];
 const SNAPSHOT_MAX_AGE_HOURS = 26;
+const KEEP_UNITS = ["HOUR", "DAY", "WEEK", "MONTH", "YEAR"];
+const WEEKDAYS = { monday: "1", tuesday: "2", wednesday: "3", thursday: "4", friday: "5", saturday: "6", sunday: "7" };
+const scheduleKey = (c) => (c ? ["minute", "hour", "dom", "month", "dow"].map((k) => String(c[k] ?? "*").replace(/^0+(\d)/, "$1")).join(" ") : "");
+
+/** "daily" + "01:00" -> TrueNAS cron fields. */
+function snapshotSchedule(frequency, time, weekday) {
+  const f = String(frequency || "daily").toLowerCase();
+  need(["hourly", "daily", "weekly"].includes(f), "frequency must be hourly, daily or weekly.");
+  const t = String(time || (f === "hourly" ? "00:00" : "01:00")).trim();
+  const m = /^(\d{1,2}):(\d{2})$/.exec(t);
+  need(m && Number(m[1]) <= 23 && Number(m[2]) <= 59, "time must be HH:MM in 24-hour time, e.g. 01:00 or 13:30.");
+  const hh = m[1].padStart(2, "0");
+  const mm = m[2];
+  const base = { minute: mm, hour: f === "hourly" ? "*" : hh, dom: "*", month: "*", dow: "*", begin: "00:00", end: "23:59" };
+  if (f === "weekly") {
+    const d = WEEKDAYS[String(weekday || "sunday").toLowerCase()];
+    need(d, "weekday must be a day name, e.g. sunday.");
+    base.dow = d;
+  }
+  return base;
+}
+
+function describeSchedule(c) {
+  if (!c) return null;
+  const at = `${String(c.hour).padStart(2, "0")}:${String(c.minute).padStart(2, "0")}`;
+  const day = Object.keys(WEEKDAYS).find((k) => WEEKDAYS[k] === String(c.dow));
+  if (c.hour === "*" && c.dom === "*" && c.dow === "*") return `every hour at :${String(c.minute).padStart(2, "0")}`;
+  if (c.dom === "*" && c.month === "*" && c.dow === "*") return `every day at ${at}`;
+  if (day && c.dom === "*") return `every ${day[0].toUpperCase() + day.slice(1)} at ${at}`;
+  return `${c.minute} ${c.hour} ${c.dom} ${c.month} ${c.dow} (minute hour day month weekday)`;
+}
+
+function summarizeTask(t) {
+  return {
+    id: t.id,
+    dataset: t.dataset,
+    recursive: t.recursive,
+    enabled: t.enabled,
+    schedule: describeSchedule(t.schedule),
+    keep_for: t.lifetime_value ? `${t.lifetime_value} ${String(t.lifetime_unit || "").toLowerCase()}${t.lifetime_value === 1 ? "" : "s"}` : null,
+    naming_schema: t.naming_schema,
+    ...(Array.isArray(t.exclude) && t.exclude.length ? { exclude: t.exclude } : {}),
+    last_state: t.state && typeof t.state === "object" ? t.state.state || null : t.state || null,
+  };
+}
 // TrueNAS fills in encrypted, encryption_root, key_loaded/locked and mountpoint only when these ZFS
 // properties are asked for (plugins/pool_/dataset.py). Leaving them out made 0.3.0 and earlier show
 // encrypted: false for an encrypted dataset (issue #7).
@@ -879,10 +924,99 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
         return { snapshot: id, recursive, done: ok, ...(ok ? {} : { problem: "TrueNAS answered, but the snapshot isn't there." }) };
       },
     },
+    {
+      name: "nas_snapshot_task_create",
+      description:
+        "CHANGE (needs Allow changes): set up a periodic snapshot task (Data Protection → Periodic Snapshot Tasks), e.g. TDCPOOL/APPS, recursive, daily at 01:00, keep 2 weeks. Refuses if the dataset already has a task with the same schedule. State the exact task (dataset, children or not, when, how long kept) and wait for a yes. Needs the SNAPSHOT_TASK_WRITE role.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          dataset: { type: "string", description: "e.g. TDCPOOL/APPS" },
+          recursive: { type: "boolean", description: "Also snapshot the datasets inside it (default false)." },
+          frequency: { type: "string", enum: ["hourly", "daily", "weekly"], description: "Default daily." },
+          time: { type: "string", description: "HH:MM, 24-hour (default 01:00; for hourly only the minutes count)." },
+          weekday: { type: "string", enum: Object.keys(WEEKDAYS), description: "For weekly (default sunday)." },
+          keep_value: { type: "integer", minimum: 1, maximum: 1000, description: "How long to keep each snapshot (number; default 2)." },
+          keep_unit: { type: "string", enum: KEEP_UNITS, description: "HOUR, DAY, WEEK, MONTH or YEAR (default WEEK)." },
+          naming_schema: { type: "string", description: "Default auto-%Y-%m-%d_%H-%M." },
+          exclude: { type: "array", items: { type: "string" }, description: "Child datasets to leave out (recursive only)." },
+        },
+        required: ["dataset"],
+        additionalProperties: false,
+      },
+      annotations: { title: "Create a periodic snapshot task", ...CHANGE },
+      run: async ({ dataset, recursive = false, frequency, time, weekday, keep_value, keep_unit, naming_schema, exclude } = {}) => {
+        changesOff();
+        const ds = str(dataset, "dataset").replace(/^\/?mnt\//, "").replace(/\/+$/, "");
+        need(DATASET_PATH.test(ds), "dataset must be a dataset name like TDCPOOL/APPS.");
+        need(typeof recursive === "boolean", "recursive must be true or false.");
+        const schedule = snapshotSchedule(frequency, time, weekday);
+        const lifetime_value = int(keep_value, "keep_value", { min: 1, max: 1000, def: 2 });
+        const lifetime_unit = String(keep_unit || "WEEK").toUpperCase();
+        need(KEEP_UNITS.includes(lifetime_unit), `keep_unit must be one of ${KEEP_UNITS.join(", ")}.`);
+        const schema = str(naming_schema, "naming_schema", { required: false, max: 200 }) || "auto-%Y-%m-%d_%H-%M";
+        need(["%Y", "%m", "%d", "%H", "%M"].every((x) => schema.includes(x)), "naming_schema must contain %Y, %m, %d, %H and %M.");
+        need(exclude === undefined || (Array.isArray(exclude) && exclude.every((x) => typeof x === "string" && DATASET_PATH.test(x))), "exclude must be a list of dataset names.");
+        need(!exclude || !exclude.length || recursive, "exclude only makes sense with recursive: true.");
+        if (!(await datasetExists(ds))) throw new NasError(`There's no dataset ${ds}.`, { code: "ENOENT" });
+        const existing = ((await nas.call("pool.snapshottask.query")) || []).filter((t) => t.dataset === ds);
+        const same = existing.find((t) => scheduleKey(t.schedule) === scheduleKey(schedule));
+        if (same) throw new NasError(`${ds} already has a snapshot task with this schedule (task ${same.id}: ${describeSchedule(same.schedule)}). Nothing was changed.`, { code: "EEXIST" });
+        const data = { dataset: ds, recursive, lifetime_value, lifetime_unit, naming_schema: schema, schedule, enabled: true, allow_empty: true, ...(exclude && exclude.length ? { exclude } : {}) };
+        const created = await nas.call("pool.snapshottask.create", [data]);
+        const id = created && created.id;
+        const check = id !== undefined ? await nas.call("pool.snapshottask.query", [[["id", "=", id]]]) : [];
+        const task = Array.isArray(check) && check[0];
+        return {
+          done: !!task,
+          task: task ? summarizeTask(task) : null,
+          ...(existing.length ? { other_tasks_on_this_dataset: existing.map(summarizeTask) } : {}),
+          ...(task ? {} : { problem: "TrueNAS answered, but the task isn't there." }),
+        };
+      },
+    },
+    {
+      name: "nas_snapshot_task_update",
+      description:
+        "CHANGE (needs Allow changes): turn a periodic snapshot task on or off, or change how long its snapshots are kept. Snapshots already taken keep the removal date they had, so a shorter keep never deletes existing snapshots early. Find the task id with nas_backup_check. State the exact change and wait for a yes. There's no delete tool.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "integer", description: "Task id (from nas_backup_check)." },
+          enabled: { type: "boolean" },
+          keep_value: { type: "integer", minimum: 1, maximum: 1000 },
+          keep_unit: { type: "string", enum: KEEP_UNITS },
+        },
+        required: ["id"],
+        additionalProperties: false,
+      },
+      annotations: { title: "Change a periodic snapshot task", ...CHANGE },
+      run: async ({ id, enabled, keep_value, keep_unit } = {}) => {
+        changesOff();
+        need(Number.isInteger(id) && id > 0, "id must be the task's number.");
+        need(enabled !== undefined || keep_value !== undefined || keep_unit !== undefined, "Say what to change: enabled, keep_value or keep_unit.");
+        need(enabled === undefined || typeof enabled === "boolean", "enabled must be true or false.");
+        const rows = await nas.call("pool.snapshottask.query", [[["id", "=", id]]]);
+        const before = Array.isArray(rows) && rows[0];
+        if (!before) throw new NasError(`There's no snapshot task ${id}.`, { code: "ENOENT" });
+        const data = {};
+        if (enabled !== undefined) data.enabled = enabled;
+        if (keep_value !== undefined) data.lifetime_value = int(keep_value, "keep_value", { min: 1, max: 1000 });
+        if (keep_unit !== undefined) {
+          data.lifetime_unit = String(keep_unit).toUpperCase();
+          need(KEEP_UNITS.includes(data.lifetime_unit), `keep_unit must be one of ${KEEP_UNITS.join(", ")}.`);
+        }
+        // Keep the removal dates of snapshots already taken (TrueNAS: fixate_removal_date).
+        if (data.lifetime_value !== undefined || data.lifetime_unit !== undefined) data.fixate_removal_date = true;
+        await nas.call("pool.snapshottask.update", [id, data]);
+        const after = ((await nas.call("pool.snapshottask.query", [[["id", "=", id]]])) || [])[0];
+        return { done: !!after, before: summarizeTask(before), after: after ? summarizeTask(after) : null, ...(data.fixate_removal_date ? { note: "Snapshots already taken keep their old removal date; the new keep applies to new snapshots." } : {}) };
+      },
+    },
   ];
 
   // Hide secrets in every answer, whatever the tool.
   return tools.map((t) => ({ ...t, run: async (args) => redact(await t.run(args || {})) }));
 }
 
-module.exports = { buildTools, human, summarizeApp, normalizeFingerprint, splitImage, containerVerdict, SUITE_APP };
+module.exports = { snapshotSchedule, describeSchedule, buildTools, human, summarizeApp, normalizeFingerprint, splitImage, containerVerdict, SUITE_APP };

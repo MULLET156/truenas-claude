@@ -12,7 +12,7 @@
  */
 
 const { connectWebSocket, normalizeFingerprint, PinError, explainConnectError } = require("./wsclient");
-const { classify, REPLICATION_SAFE_FIELDS } = require("./allowlist");
+const { classify, REPLICATION_SAFE_FIELDS, ROLE_FOR } = require("./allowlist");
 
 class NasError extends Error {
   constructor(message, extra = {}) {
@@ -32,9 +32,12 @@ function explain(method, err) {
   if (err.code === -32601) return new NasError(`This TrueNAS doesn't have ${method}. It may be a different TrueNAS version.`, { code: "METHOD_NOT_FOUND" });
   if (errname === "ENOTAUTHENTICATED") return new NasError("TrueNAS says the connector isn't signed in.", { code: "ENOTAUTHENTICATED" });
   if (errname === "EACCES" || errname === "EPERM" || /not authorized|permission denied/i.test(reason)) {
+    const role = ROLE_FOR[method];
     return new NasError(
-      `The Claude user's role in TrueNAS doesn't allow ${method}. Give that user a role that includes it (see docs/setup.md), or leave this out.`,
-      { code: "EACCES" }
+      role
+        ? `The Claude user's role in TrueNAS doesn't allow ${method}: it needs the ${role} role. Add ${role} to the Claude user's privilege (Credentials → Groups → Privileges), or leave this out.`
+        : `The Claude user's role in TrueNAS doesn't allow ${method}. Give that user a role that includes it (see docs/setup.md), or leave this out.`,
+      { code: "EACCES", ...(role ? { missing_role: role } : {}) }
     );
   }
   if (err.code === -32602) {

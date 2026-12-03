@@ -50,6 +50,8 @@ Each box has a short **codename** you use in commands, like "check backups on **
 | `nas_app_install_yaml` | Install a custom app from YAML you've seen and approved |
 | `nas_dataset_create` | Make a dataset with the Apps preset |
 | `nas_snapshot_create` | Take a snapshot now |
+| `nas_snapshot_task_create` | Set up a periodic snapshot schedule (e.g. TDCPOOL/APPS, daily at 1:00 am, keep 2 weeks) |
+| `nas_snapshot_task_update` | Turn a schedule on or off, or change how long it keeps snapshots (existing snapshots keep their removal date) |
 
 Every change reads the result back (for example, the app is RUNNING again). Long jobs are followed until they finish or fail.
 

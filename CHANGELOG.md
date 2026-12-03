@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0 — 2026-12-02
+
+Periodic snapshot tasks (issue #10), so Claude can set up the daily snapshot schedule.
+
+- **New `nas_snapshot_task_create`** (CHANGE, needs Allow changes, role **SNAPSHOT_TASK_WRITE**): a periodic snapshot task for a dataset, children or not, **hourly / daily / weekly** at a time (turned into TrueNAS's schedule fields), kept for a number of hours/days/weeks/months/years. The naming pattern defaults to `auto-%Y-%m-%d_%H-%M`, and child datasets can be left out. It refuses if the dataset already has a task with the same schedule, checks that the dataset exists, and reads the new task back.
+- **New `nas_snapshot_task_update`** (CHANGE): turn a task on or off, or change how long it keeps snapshots. A keep change always asks TrueNAS to keep the removal dates of snapshots already taken (`fixate_removal_date`), so a shorter keep never deletes existing snapshots early. There's no delete tool.
+- **A missing role is named.** When TrueNAS refuses a change for lack of a role, the answer now says which one (e.g. "it needs the SNAPSHOT_TASK_WRITE role").
+- Replication tasks (`nas_replication_task_create`, push only, using an SSH connection made by hand) come later, when the second NAS is reachable.
+
 ## 0.3.2 — 2026-12-02
 
 - **Warns when the certificate isn't the NAS's** (Ryan, 2026-12-02: a router answered on the home NAS's internet address with an expired Untangle certificate, and the old advice said to compare and paste). Before showing a fingerprint, `nas_connection_check` checks whether the certificate is **expired** or **not valid yet**, and whether it **looks like TrueNAS's own** ("localhost", "TrueNAS", iXsystems, or a certificate naming the address used). If not, it lists the warnings and says **not to paste the fingerprint**. A pinned box whose certificate has expired still connects (the pin is what makes it safe), with a reminder to renew it.
