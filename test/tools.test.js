@@ -16,7 +16,7 @@ async function setup(t, { allowChanges = false, fake = {}, client = {}, now: rea
   return { nas, c, tools, run: (name, args) => tools[name].run(args) };
 }
 
-const CHANGE_TOOLS = ["nas_app_restart", "nas_app_stop", "nas_app_start", "nas_app_update_image", "nas_app_install_yaml", "nas_dataset_create", "nas_snapshot_create"];
+const CHANGE_TOOLS = ["nas_app_restart", "nas_app_stop", "nas_app_start", "nas_app_update_image", "nas_app_install_yaml", "nas_dataset_create", "nas_snapshot_create", "nas_snapshot_task_create", "nas_snapshot_task_update"];
 
 test("every tool has a nas_ name, a description and annotations; changes are marked", async (t) => {
   const { tools } = await setup(t);
@@ -154,7 +154,7 @@ test("nas_query: allowed lookups work, secrets and forbidden methods don't", asy
 
 test("every change tool refuses while Allow changes is off, and nothing reaches the NAS", async (t) => {
   const { nas, run } = await setup(t);
-  const args = { app_name: "opendental-gateway", yaml: "services:\n  a:\n    image: nginx\n", approved_by_user: true, parent: "TDCPOOL/APPS", name: "x", dataset: "TDCPOOL/APPS" };
+  const args = { app_name: "opendental-gateway", yaml: "services:\n  a:\n    image: nginx\n", approved_by_user: true, parent: "TDCPOOL/APPS", name: "x", dataset: "TDCPOOL/APPS", id: 1, enabled: false };
   for (const name of CHANGE_TOOLS) await assert.rejects(run(name, args), /Changes are off/, name);
   assert.equal(nas.state.calls.length, 0);
 });
@@ -414,4 +414,56 @@ test("nas_connection_check: a different device behind a pinned address is shown 
   assert.equal(r.nas_presented_certificate.issuer, "www.untangle.com");
   assert.match(r.warnings.join(" "), /doesn't look like a TrueNAS certificate/);
   assert.match(r.next_step, /Don't replace the fingerprint/);
+});
+
+// ------------------------------------------------------------------ 0.4.0: periodic snapshot tasks
+
+test("snapshot task: TDCPOOL/APPS, recursive, daily 01:00, keep 2 weeks", async (t) => {
+  const { nas, run } = await setup(t, { allowChanges: true });
+  nas.state.snapshotTasks = nas.state.snapshotTasks.filter((x) => x.dataset !== "TDCPOOL/APPS");
+  const r = await run("nas_snapshot_task_create", { dataset: "TDCPOOL/APPS", recursive: true, frequency: "daily", time: "01:00", keep_value: 2, keep_unit: "WEEK" });
+  assert.equal(r.done, true);
+  assert.deepEqual(r.task, { id: 2, dataset: "TDCPOOL/APPS", recursive: true, enabled: true, schedule: "every day at 01:00", keep_for: "2 weeks", naming_schema: "auto-%Y-%m-%d_%H-%M", last_state: "PENDING" });
+  const call = nas.state.calls.find((c) => c.method === "pool.snapshottask.create");
+  assert.deepEqual(call.params[0].schedule, { minute: "00", hour: "01", dom: "*", month: "*", dow: "*", begin: "00:00", end: "23:59" });
+  assert.equal(call.params[0].lifetime_unit, "WEEK");
+  // Same dataset, same schedule: refused, nothing created.
+  await assert.rejects(run("nas_snapshot_task_create", { dataset: "TDCPOOL/APPS", time: "1:00" }), /already has a snapshot task with this schedule \(task 2: every day at 01:00\)/);
+  assert.equal(nas.state.calls.filter((c) => c.method === "pool.snapshottask.create").length, 1);
+});
+
+test("snapshot task: hourly and weekly schedules, and input checks", async (t) => {
+  const { nas, run } = await setup(t, { allowChanges: true });
+  const h = await run("nas_snapshot_task_create", { dataset: "TDCPOOL/APPS/opendental-gateway", frequency: "hourly", time: "00:15", keep_value: 2, keep_unit: "DAY" });
+  assert.equal(h.task.schedule, "every hour at :15");
+  const w = await run("nas_snapshot_task_create", { dataset: "TDCPOOL/APPS/opendental-gateway", frequency: "weekly", weekday: "sunday", time: "03:30", keep_value: 6, keep_unit: "MONTH" });
+  assert.equal(w.task.schedule, "every sunday at 03:30".replace("sunday", "Sunday"));
+  assert.equal(w.other_tasks_on_this_dataset.length, 1);
+  await assert.rejects(run("nas_snapshot_task_create", { dataset: "TDCPOOL/NOPE" }), /no dataset/);
+  await assert.rejects(run("nas_snapshot_task_create", { dataset: "TDCPOOL/APPS", time: "25:00" }), /HH:MM/);
+  await assert.rejects(run("nas_snapshot_task_create", { dataset: "TDCPOOL/APPS", keep_unit: "DECADE" }), /keep_unit/);
+  await assert.rejects(run("nas_snapshot_task_create", { dataset: "TDCPOOL/APPS", naming_schema: "mine-%Y" }), /%Y, %m, %d, %H and %M/);
+  await assert.rejects(run("nas_snapshot_task_create", { dataset: "TDCPOOL/APPS", exclude: ["TDCPOOL/APPS/x"] }), /only makes sense with recursive/);
+  assert.equal(nas.state.calls.filter((c) => c.method === "pool.snapshottask.create").length, 2);
+});
+
+test("snapshot task: a missing role names SNAPSHOT_TASK_WRITE", async (t) => {
+  const { run } = await setup(t, { allowChanges: true, fake: { deny: ["pool.snapshottask.create", "pool.snapshottask.update"] } });
+  await assert.rejects(run("nas_snapshot_task_create", { dataset: "TDCPOOL/APPS/opendental-gateway" }), /needs the SNAPSHOT_TASK_WRITE role/);
+  await assert.rejects(run("nas_snapshot_task_update", { id: 1, enabled: false }), /needs the SNAPSHOT_TASK_WRITE role/);
+});
+
+test("snapshot task update: on/off and keep; existing snapshots keep their removal date", async (t) => {
+  const { nas, run } = await setup(t, { allowChanges: true });
+  const off = await run("nas_snapshot_task_update", { id: 1, enabled: false });
+  assert.equal(off.before.enabled, true);
+  assert.equal(off.after.enabled, false);
+  assert.equal(nas.state.lastFixate, undefined, "turning off doesn't touch retention");
+  const keep = await run("nas_snapshot_task_update", { id: 1, keep_value: 7, keep_unit: "day" });
+  assert.equal(keep.before.keep_for, "30 days");
+  assert.equal(keep.after.keep_for, "7 days");
+  assert.equal(nas.state.lastFixate, true, "a keep change always fixes existing removal dates");
+  assert.match(keep.note, /keep their old removal date/);
+  await assert.rejects(run("nas_snapshot_task_update", { id: 99, enabled: true }), /no snapshot task 99/);
+  await assert.rejects(run("nas_snapshot_task_update", { id: 1 }), /Say what to change/);
 });

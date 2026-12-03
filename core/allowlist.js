@@ -41,7 +41,22 @@ const CHANGE = new Set([
   "app.create", // custom app from YAML
   "pool.dataset.create",
   "pool.snapshot.create",
+  "pool.snapshottask.create", // periodic snapshot schedule
+  "pool.snapshottask.update", // enable/disable, keep; existing snapshots keep their removal date
 ]);
+
+/** The TrueNAS role each change needs, to name it when TrueNAS refuses. */
+const ROLE_FOR = {
+  "app.redeploy": "APPS_WRITE",
+  "app.start": "APPS_WRITE",
+  "app.stop": "APPS_WRITE",
+  "app.pull_images": "APPS_WRITE",
+  "app.create": "APPS_WRITE",
+  "pool.dataset.create": "DATASET_WRITE",
+  "pool.snapshot.create": "SNAPSHOT_WRITE",
+  "pool.snapshottask.create": "SNAPSHOT_TASK_WRITE",
+  "pool.snapshottask.update": "SNAPSHOT_TASK_WRITE",
+};
 
 /**
  * The generic read tool (nas_query) may call <namespace>.query / .get_instance / .config
@@ -98,4 +113,4 @@ function classify(method) {
   return null;
 }
 
-module.exports = { REPLICATION_SAFE_FIELDS, classify, isGenericReadable, splitMethod, READ, CHANGE, LOGIN, QUERY_NAMESPACES, QUERY_SUFFIXES, NEVER };
+module.exports = { ROLE_FOR, REPLICATION_SAFE_FIELDS, classify, isGenericReadable, splitMethod, READ, CHANGE, LOGIN, QUERY_NAMESPACES, QUERY_SUFFIXES, NEVER };

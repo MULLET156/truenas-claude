@@ -28,6 +28,7 @@ That's all Claude needs to read. Later, if you want it to make changes, edit the
 | restart, stop, start, update or install apps | `APPS_WRITE` |
 | make datasets | `DATASET_WRITE` |
 | take snapshots | `SNAPSHOT_WRITE` |
+| set up or change periodic snapshot schedules | `SNAPSHOT_TASK_WRITE` |
 
 Also turn on **Allow changes** in the extension settings (step 4).
 

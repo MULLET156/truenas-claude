@@ -339,7 +339,23 @@ async function startFakeTrueNAS(opts = {}) {
       }, 20);
       return { result: ident };
     },
-    "pool.snapshottask.query": () => ({ result: state.snapshotTasks }),
+    "pool.snapshottask.query": ([filters = []]) => ({ result: filterRows(state.snapshotTasks, filters) }),
+    "pool.snapshottask.create": ([data]) => {
+      // Like TrueNAS: the dataset must exist and the schedule needs cron fields.
+      if (!state.datasets.some((d) => d.id === data.dataset)) return { error: callError("EINVAL", `${data.dataset} does not exist`) };
+      if (!data.schedule || data.schedule.minute === undefined) return { error: callError("EINVAL", "schedule required") };
+      const task = { id: Math.max(0, ...state.snapshotTasks.map((t) => t.id)) + 1, exclude: [], allow_empty: true, enabled: true, vmware_sync: false, ...data, state: { state: "PENDING" } };
+      state.snapshotTasks.push(task);
+      return { result: task };
+    },
+    "pool.snapshottask.update": ([id, data]) => {
+      const task = state.snapshotTasks.find((t) => t.id === id);
+      if (!task) return { error: callError("ENOENT", `task ${id} not found`, 2) };
+      const { fixate_removal_date, ...rest } = data;
+      state.lastFixate = fixate_removal_date;
+      Object.assign(task, rest);
+      return { result: task };
+    },
     "replication.query": ([filters = [], options = {}]) => {
       let rows = filterRows(state.replications, filters).map((r) => JSON.parse(JSON.stringify(r)));
       if (options.select) rows = rows.map((r) => Object.fromEntries(options.select.filter((k) => k in r).map((k) => [k, r[k]])));
