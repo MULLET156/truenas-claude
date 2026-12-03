@@ -22,6 +22,8 @@ Follow **[docs/setup.md](docs/setup.md)**. In short:
 
 Each box has a short **codename** you use in commands, like "check backups on **backup**". The first box is the original settings (codename `office` unless you change it). To add another, fill in **TrueNAS host 2** (or 3, or 4) in the extension's settings: codename, address, user name, API key and, after the first `nas_connection_check`, the certificate fingerprint. Each box has its own **allow changes**. With more than one box, Claude asks which one you mean when you don't say.
 
+**A box at another place** (for example at home) must be reached over a **private network** such as **Tailscale** or **WireGuard**: put its Tailscale name or its address on that private network in the settings. **Never open TrueNAS's web/API port to the internet** (a port forward on the router, or a dynamic-DNS name like `…duckdns.org` pointing at it). That would expose the NAS's login and API to everyone, and plain `http` (port 80) can't be used at all: the connector only talks to TrueNAS over its encrypted API.
+
 ## What it can do
 
 **Read** (always available):
@@ -37,7 +39,7 @@ Each box has a short **codename** you use in commands, like "check backups on **
 | `nas_apps` | Installed apps, their state, images, ports and folders, and whether an update is available |
 | `nas_suite_check` | Every part of the Dental Office Suite (`dental-office-suite`): state, image and tag, problem lines from the last hour, and a verdict (OK, restarting, crashed, errors in the last hour) |
 | `nas_app_logs` | The last lines of one part's log (e.g. `tdc-dashboard`), optionally only lines containing some text (`grep`) or from the last N minutes, with private details hidden |
-| `nas_backup_check` | A dataset's snapshot tasks, newest snapshot and its age, and replication; warns if snapshots stop |
+| `nas_backup_check` | A dataset's snapshot tasks, newest snapshot and its age, and each replication's last run, result and age; warns if snapshots or copies stop or fail |
 | `nas_query` | Read-only lookups (`.query`, `.get_instance`, `.config`) for a fixed list of namespaces |
 
 **Change** (only when **Allow changes** is on; Claude says exactly what will change and waits for your yes):
@@ -51,6 +53,8 @@ Each box has a short **codename** you use in commands, like "check backups on **
 | `nas_dataset_create` | Make a dataset with the Apps preset |
 | `nas_snapshot_create` | Take a snapshot now |
 | `nas_snapshot_task_create` | Set up a periodic snapshot schedule (e.g. TDCPOOL/APPS, daily at 1:00 am, keep 2 weeks) |
+| `nas_replication_task_create` | Copy snapshots to another TrueNAS over an SSH connection you made in TrueNAS (push only; runs right after the snapshot task; keeps the source's encryption; never creates or shows SSH keys) |
+| `nas_replication_run` | Run a replication now and wait for the result |
 | `nas_snapshot_task_update` | Turn a schedule on or off, or change how long it keeps snapshots (existing snapshots keep their removal date) |
 
 Every change reads the result back (for example, the app is RUNNING again). Long jobs are followed until they finish or fail.

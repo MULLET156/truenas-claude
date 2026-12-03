@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.0 — 2026-12-02
+
+Replication: copy snapshots to a second TrueNAS (issue #13).
+
+- **New `nas_replication_task_create`** (CHANGE, needs Allow changes, role **REPLICATION_TASK_WRITE**). It copies `source_datasets` (optionally with their children) to `target_dataset` on the other TrueNAS.
+  - **Push only, over SSH,** using an **SSH connection made by hand in TrueNAS** and picked by name. The connection is looked up read-only: SSH connections only, and only their id and name. The connector never creates, changes, reads or shows keychain credentials or keys, and a guard in the client refuses any other keychain lookup.
+  - **By default** it runs right after the snapshot task that covers the source (or the one given), keeps the same snapshots as the source (`SOURCE`; `CUSTOM` and `NONE` are possible), and can be limited to a time of day.
+  - **The source's encryption is kept:** properties are sent and TrueNAS's own encryption option is off, so an encrypted dataset is sent as it is and stays locked with the source's key. No new keys.
+  - It refuses a second task with the same source and target, reads the new task back, and never shows the SSH details.
+- **New `nas_replication_run`** (CHANGE): run one task now, wait (default 30 minutes; a long first copy carries on in TrueNAS) and return the result, with the reason when it fails.
+- **`nas_backup_check` shows each replication's last run, result and age.** It warns when a copy failed, is turned off, never ran, or last ran more than 26 hours ago.
+- **A second NAS must be reached over a private network.** The README, the setup guide and the connection check now say to reach a TrueNAS at another place over **Tailscale or WireGuard**, never by opening its web/API port to the internet. Plain http / port 80 can't be used.
+- Replication reads now ask for a few more safe fields (periodic snapshot tasks, run state, properties and encryption flags). They still never ask for `ssh_credentials`.
+
 ## 0.4.0 — 2026-12-02
 
 Periodic snapshot tasks (issue #10), so Claude can set up the daily snapshot schedule.

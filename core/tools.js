@@ -13,7 +13,7 @@ const crypto = require("node:crypto");
 const { NasError } = require("./truenas");
 const { probeFingerprint, normalizeFingerprint, certWarnings, explainConnectError } = require("./wsclient");
 const { redact, redactText } = require("./redact");
-const { isGenericReadable, splitMethod, REPLICATION_SAFE_FIELDS } = require("./allowlist");
+const { isGenericReadable, splitMethod, REPLICATION_SAFE_FIELDS, KEYCHAIN_SAFE_FIELDS } = require("./allowlist");
 const { filterEvents, formatLine } = require("./logs");
 
 const SUITE_APP = "dental-office-suite";
@@ -49,6 +49,42 @@ function describeSchedule(c) {
   if (c.dom === "*" && c.month === "*" && c.dow === "*") return `every day at ${at}`;
   if (day && c.dom === "*") return `every ${day[0].toUpperCase() + day.slice(1)} at ${at}`;
   return `${c.minute} ${c.hour} ${c.dom} ${c.month} ${c.dow} (minute hour day month weekday)`;
+}
+
+const RETENTION = ["SOURCE", "CUSTOM", "NONE"];
+const REPLICATION_NAME = /^[A-Za-z0-9][A-Za-z0-9 _.:()-]{0,119}$/;
+
+function replicationState(r, nowMs) {
+  const st = (r && r.state) || {};
+  const at = st.datetime ? Date.parse(toIso(st.datetime)) : NaN;
+  return {
+    last_state: st.state || null,
+    last_run: Number.isFinite(at) ? new Date(at).toISOString() : null,
+    last_run_age_hours: Number.isFinite(at) ? Math.round(((nowMs - at) / 3600000) * 10) / 10 : null,
+    ...(st.last_snapshot ? { last_snapshot_sent: st.last_snapshot } : {}),
+    ...(st.error ? { last_error: st.error } : {}),
+    ...(r && r.job && r.job.state ? { running_job: { id: r.job.id, state: r.job.state, progress: r.job.progress ? r.job.progress.description || r.job.progress.percent : null } } : {}),
+  };
+}
+
+function summarizeReplication(r, nowMs, sshName) {
+  return {
+    id: r.id,
+    name: r.name,
+    enabled: r.enabled,
+    direction: r.direction,
+    transport: r.transport,
+    ...(sshName ? { ssh_connection: sshName } : {}),
+    from: r.source_datasets,
+    to: r.target_dataset,
+    recursive: r.recursive,
+    automatic: r.auto,
+    runs: r.auto ? (Array.isArray(r.periodic_snapshot_tasks) && r.periodic_snapshot_tasks.length ? `right after snapshot task ${r.periodic_snapshot_tasks.map((t) => (typeof t === "object" ? t.id : t)).join(", ")}${r.restrict_schedule ? `, only ${describeSchedule(r.restrict_schedule)}` : ""}` : r.schedule ? describeSchedule(r.schedule) : "automatically") : "only when run by hand",
+    keeps: r.retention_policy === "SOURCE" ? "the same snapshots as the source" : r.retention_policy === "NONE" ? "every snapshot (never deletes)" : r.retention_policy === "CUSTOM" ? `${r.lifetime_value} ${String(r.lifetime_unit || "").toLowerCase()}(s)` : r.retention_policy || null,
+    ...(r.properties !== undefined ? { send_properties: r.properties } : {}),
+    ...(r.encryption !== undefined ? { new_encryption_on_target: r.encryption } : {}),
+    ...replicationState(r, nowMs),
+  };
 }
 
 function summarizeTask(t) {
@@ -260,7 +296,7 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
               ? {
                   warnings,
                   next_step:
-                    "Do NOT paste this fingerprint into the settings: it probably isn't the NAS. Check the address: the NAS's own address on its network (or its VPN/Tailscale name), not a router's internet address. Only if you're sure this is the NAS (for example you installed your own certificate on it) compare it in Chrome and paste it.",
+                    "Do NOT paste this fingerprint into the settings: it probably isn't the NAS. Check the address: the NAS's own address on its network, or for a NAS at another place its address on a private network such as Tailscale or WireGuard. Never open TrueNAS's web/API port to the internet (a port forward on the router) to reach it. Only if you're sure this is the NAS (for example you installed your own certificate on it) compare it in Chrome and paste it.",
                 }
               : {
                   next_step:
@@ -486,7 +522,7 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
     {
       name: "nas_backup_check",
       description:
-        "Backups at a glance for one dataset (default: the one holding dental-office-suite): its periodic snapshot tasks (schedule, how long snapshots are kept, last result), the newest snapshot and its age, and any replication (copy elsewhere) task. Warns when there's no snapshot task or the newest snapshot is more than 26 hours old.",
+        "Backups at a glance for one dataset (default: the one holding dental-office-suite): its periodic snapshot tasks (schedule, how long snapshots are kept, last result), the newest snapshot and its age, and each replication (copy to another TrueNAS) task with its last run, result and how old that run is. Warns when there's no snapshot task, the newest snapshot is more than 26 hours old, or a replication failed, is off, never ran, or last copied more than 26 hours ago.",
       inputSchema: {
         type: "object",
         properties: {
@@ -545,18 +581,13 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
           const reps = (await nas.call("replication.query", [[], { select: REPLICATION_SAFE_FIELDS }])) || [];
           replication = reps
             .filter((r) => (r.source_datasets || []).some((src) => src === ds || ((r.recursive || false) && ds.startsWith(src + "/"))))
-            .map((r) => ({
-              name: r.name,
-              enabled: r.enabled,
-              direction: r.direction,
-              transport: r.transport,
-              to: r.target_dataset,
-              automatic: r.auto,
-              last_state: r.state ? r.state.state || null : null,
-              last_run: r.state && r.state.datetime ? toIso(r.state.datetime) : null,
-              ...(r.state && r.state.error ? { last_error: r.state.error } : {}),
-            }));
-          for (const r of replication) if (r.last_state === "ERROR") warnings.push(`Replication "${r.name}" last failed.`);
+            .map((r) => summarizeReplication(r, now().getTime()));
+          for (const r of replication) {
+            if (!r.enabled) warnings.push(`Replication "${r.name}" is turned off.`);
+            else if (r.last_state === "ERROR") warnings.push(`Replication "${r.name}" last failed${r.last_error ? `: ${r.last_error}` : ""}.`);
+            else if (!r.last_run) warnings.push(`Replication "${r.name}" hasn't run yet.`);
+            else if (r.last_run_age_hours > SNAPSHOT_MAX_AGE_HOURS) warnings.push(`Replication "${r.name}" last copied ${r.last_run_age_hours} hours ago (more than ${SNAPSHOT_MAX_AGE_HOURS}).`);
+          }
         } catch (e) {
           replication = null;
           warnings.push(`Couldn't read replication tasks (${e.message}).`);
@@ -1011,6 +1042,159 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
         await nas.call("pool.snapshottask.update", [id, data]);
         const after = ((await nas.call("pool.snapshottask.query", [[["id", "=", id]]])) || [])[0];
         return { done: !!after, before: summarizeTask(before), after: after ? summarizeTask(after) : null, ...(data.fixate_removal_date ? { note: "Snapshots already taken keep their old removal date; the new keep applies to new snapshots." } : {}) };
+      },
+    },
+    {
+      name: "nas_replication_task_create",
+      description:
+        "CHANGE (needs Allow changes): set up a replication task that copies snapshots from this TrueNAS to another one (Data Protection → Replication Tasks). Push only, over an SSH connection that the user already made in TrueNAS (picked by name; this tool never creates, changes or shows SSH keys or credentials). By default it runs right after the snapshot task that covers the source, keeps the same snapshots as the source, and keeps the source's encryption (sent as is, still locked with the source's key; no new keys). Refuses if a task already copies the same source to the same target. State the exact task (name, from, to, SSH connection, when, what's kept) and wait for a yes. Needs the REPLICATION_TASK_WRITE role.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "A name for the task, e.g. office to home: APPS." },
+          source_datasets: { type: "array", items: { type: "string" }, minItems: 1, description: 'Datasets on this TrueNAS to copy, e.g. ["TDCPOOL/APPS"].' },
+          recursive: { type: "boolean", description: "Also copy the datasets inside them (default false)." },
+          target_dataset: { type: "string", description: "Where the copies go on the other TrueNAS, e.g. BACKUP/tdc." },
+          ssh_connection: { type: "string", description: "Name of the SSH connection made in TrueNAS (Credentials → Backup Credentials → SSH Connections)." },
+          periodic_snapshot_task: { type: "integer", description: "Snapshot task id to copy from (default: the one that covers the source; see nas_backup_check)." },
+          only_at: {
+            type: "object",
+            description: "Optional: only run at this time, e.g. { frequency: daily, time: 02:00 }. Default: right after each snapshot.",
+            properties: { frequency: { type: "string", enum: ["hourly", "daily", "weekly"] }, time: { type: "string" }, weekday: { type: "string", enum: Object.keys(WEEKDAYS) } },
+            additionalProperties: false,
+          },
+          retention: { type: "string", enum: RETENTION, description: "SOURCE (default: keep the same snapshots as the source), CUSTOM (keep_value + keep_unit) or NONE (never delete on the target)." },
+          keep_value: { type: "integer", minimum: 1, maximum: 1000, description: "For CUSTOM retention." },
+          keep_unit: { type: "string", enum: KEEP_UNITS, description: "For CUSTOM retention." },
+        },
+        required: ["name", "source_datasets", "target_dataset", "ssh_connection"],
+        additionalProperties: false,
+      },
+      annotations: { title: "Create a replication task", ...CHANGE },
+      run: async ({ name, source_datasets, recursive = false, target_dataset, ssh_connection, periodic_snapshot_task, only_at, retention, keep_value, keep_unit } = {}) => {
+        changesOff();
+        const taskName = str(name, "name", { max: 120 });
+        need(REPLICATION_NAME.test(taskName), "name may use letters, digits, spaces and - _ . : ( ).");
+        need(Array.isArray(source_datasets) && source_datasets.length >= 1 && source_datasets.length <= 20, "source_datasets must be a list of 1 to 20 datasets.");
+        const sources = [...new Set(source_datasets.map((x) => str(x, "source dataset").replace(/^\/?mnt\//, "").replace(/\/+$/, "")))];
+        for (const x of sources) need(DATASET_PATH.test(x), `${x} isn't a dataset name like TDCPOOL/APPS.`);
+        const target = str(target_dataset, "target_dataset").replace(/^\/?mnt\//, "").replace(/\/+$/, "");
+        need(DATASET_PATH.test(target), "target_dataset must be a dataset name on the other TrueNAS, like BACKUP/tdc.");
+        need(typeof recursive === "boolean", "recursive must be true or false.");
+        const sshName = str(ssh_connection, "ssh_connection", { max: 120 });
+        const policy = String(retention || "SOURCE").toUpperCase();
+        need(RETENTION.includes(policy), `retention must be one of ${RETENTION.join(", ")}.`);
+        let lifetime = {};
+        if (policy === "CUSTOM") {
+          const v = int(keep_value, "keep_value", { min: 1, max: 1000, def: null });
+          const u = String(keep_unit || "").toUpperCase();
+          need(v && KEEP_UNITS.includes(u), "CUSTOM retention needs keep_value and keep_unit (e.g. 1 MONTH).");
+          lifetime = { lifetime_value: v, lifetime_unit: u };
+        } else need(keep_value === undefined && keep_unit === undefined, "keep_value and keep_unit are only for CUSTOM retention.");
+        const restrict = only_at ? snapshotSchedule(only_at.frequency, only_at.time, only_at.weekday) : null;
+
+        // The SSH connection: read-only, only its id and name.
+        const conns = (await nas.call("keychaincredential.query", [[["type", "=", "SSH_CREDENTIALS"]], { select: KEYCHAIN_SAFE_FIELDS }])) || [];
+        const conn = conns.find((c) => c.name === sshName) || conns.find((c) => String(c.name).toLowerCase() === sshName.toLowerCase());
+        if (!conn) {
+          throw new NasError(`There's no SSH connection named "${sshName}" on this TrueNAS. SSH connections: ${conns.map((c) => c.name).join(", ") || "none"}. Make one in TrueNAS (Credentials → Backup Credentials → SSH Connections); this tool won't.`, { code: "ENOENT" });
+        }
+
+        for (const x of sources) if (!(await datasetExists(x))) throw new NasError(`There's no dataset ${x}.`, { code: "ENOENT" });
+
+        // The snapshot task(s) whose snapshots get copied.
+        const tasks = (await nas.call("pool.snapshottask.query")) || [];
+        let taskIds;
+        if (periodic_snapshot_task !== undefined) {
+          need(Number.isInteger(periodic_snapshot_task), "periodic_snapshot_task must be a task id.");
+          const t = tasks.find((x) => x.id === periodic_snapshot_task);
+          if (!t) throw new NasError(`There's no snapshot task ${periodic_snapshot_task}.`, { code: "ENOENT" });
+          taskIds = [t.id];
+        } else {
+          taskIds = [];
+          for (const x of sources) {
+            const t = tasks.filter((k) => k.enabled && (k.dataset === x || (k.recursive && x.startsWith(k.dataset + "/")))).sort((a, b) => b.dataset.length - a.dataset.length)[0];
+            if (!t) throw new NasError(`No snapshot task covers ${x}, so there'd be nothing to copy. Set one up first (nas_snapshot_task_create), or name one with periodic_snapshot_task.`, { code: "ENOENT" });
+            if (!taskIds.includes(t.id)) taskIds.push(t.id);
+          }
+        }
+
+        // Same source and same target already copied?
+        const existing = (await nas.call("replication.query", [[], { select: REPLICATION_SAFE_FIELDS }])) || [];
+        const key = (list) => [...list].sort().join("|");
+        const dup = existing.find((r) => r.target_dataset === target && key(r.source_datasets || []) === key(sources));
+        if (dup) throw new NasError(`Replication "${dup.name}" (task ${dup.id}) already copies ${sources.join(", ")} to ${target}. Nothing was changed.`, { code: "EEXIST" });
+
+        const data = {
+          name: taskName,
+          direction: "PUSH",
+          transport: "SSH",
+          ssh_credentials: conn.id,
+          source_datasets: sources,
+          target_dataset: target,
+          recursive,
+          periodic_snapshot_tasks: taskIds,
+          auto: true,
+          ...(restrict ? { restrict_schedule: restrict } : {}),
+          retention_policy: policy,
+          ...lifetime,
+          // Keep the source's encryption: send properties, no new encryption, no keys.
+          properties: true,
+          encryption: false,
+          readonly: "SET",
+          allow_from_scratch: false,
+          enabled: true,
+        };
+        const created = await nas.call("replication.create", [data]);
+        const id = created && created.id;
+        const back = id !== undefined ? ((await nas.call("replication.query", [[["id", "=", id]], { select: REPLICATION_SAFE_FIELDS }])) || [])[0] : null;
+        return {
+          done: !!back,
+          task: back ? summarizeReplication(back, now().getTime(), conn.name) : null,
+          note: "Encrypted datasets are sent as they are: the copy stays encrypted with the source's key (TrueNAS keeps it locked on the other box until that key is loaded). Keep the key export somewhere safe, off both NAS boxes.",
+          ...(back ? {} : { problem: "TrueNAS answered, but the task isn't there." }),
+        };
+      },
+    },
+    {
+      name: "nas_replication_run",
+      description:
+        "CHANGE (needs Allow changes): run one replication task now (copy the latest snapshots to the other TrueNAS), wait for it, and return the result. The first run copies everything and can take a long time; it keeps running in TrueNAS if this stops waiting. Find the task with nas_backup_check. State which task and wait for a yes. Needs REPLICATION_TASK_WRITE.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "integer", description: "Replication task id (or give name)." },
+          name: { type: "string", description: "Replication task name (or give id)." },
+          wait_minutes: { type: "integer", minimum: 1, maximum: 120, description: "How long to wait for it to finish (default 30)." },
+        },
+        additionalProperties: false,
+      },
+      annotations: { title: "Run a replication task now", ...CHANGE },
+      run: async ({ id, name, wait_minutes } = {}) => {
+        changesOff();
+        need((id !== undefined) !== (name !== undefined && name !== ""), "Give the task's id or its name (one of them).");
+        const waitMin = int(wait_minutes, "wait_minutes", { min: 1, max: 120, def: 30 });
+        const all = (await nas.call("replication.query", [[], { select: REPLICATION_SAFE_FIELDS }])) || [];
+        const task = id !== undefined ? all.find((r) => r.id === id) : all.find((r) => r.name === name) || all.find((r) => String(r.name).toLowerCase() === String(name).toLowerCase());
+        if (!task) throw new NasError(`There's no replication task ${id !== undefined ? id : `"${name}"`}. Tasks: ${all.map((r) => `${r.id} ${r.name}`).join(", ") || "none"}.`, { code: "ENOENT" });
+        if (!task.enabled) throw new NasError(`Replication "${task.name}" is turned off. Nothing was run.`, { code: "STATE" });
+        if (task.state && task.state.state === "RUNNING") throw new NasError(`Replication "${task.name}" is already running.`, { code: "STATE" });
+        let job;
+        try {
+          job = await nas.runJob("replication.run", [task.id], { timeout: waitMin * 60000, interval: 5000, allowFail: true });
+        } catch (e) {
+          if (e.code !== "JOB_TIMEOUT") throw e;
+          return { task: task.name, done: false, still_running: true, job: e.job_id, note: `Still copying after ${waitMin} minutes; it carries on in TrueNAS. Check later with nas_backup_check.` };
+        }
+        const after = ((await nas.call("replication.query", [[["id", "=", task.id]], { select: REPLICATION_SAFE_FIELDS }])) || [])[0];
+        return {
+          task: task.name,
+          done: job.state === "SUCCESS",
+          result: job.state,
+          ...(job.error ? { error: job.error } : {}),
+          job: job.id,
+          ...(after ? { now: replicationState(after, now().getTime()) } : {}),
+        };
       },
     },
   ];

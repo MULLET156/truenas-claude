@@ -27,10 +27,17 @@ const READ = new Set([
   "core.unsubscribe",
   "pool.snapshottask.query",
   "replication.query", // only with a "select" of safe fields: its rows embed the SSH credential (checked in truenas.js)
+  "keychaincredential.query", // only SSH connections, only id + name (checked in truenas.js)
 ]);
 
 /** The only replication fields the connector may ask for (no ssh_credentials). */
-const REPLICATION_SAFE_FIELDS = ["id", "name", "direction", "transport", "source_datasets", "target_dataset", "recursive", "enabled", "auto", "state", "schedule", "retention_policy", "lifetime_value", "lifetime_unit"];
+const REPLICATION_SAFE_FIELDS = ["id", "name", "direction", "transport", "source_datasets", "target_dataset", "recursive", "enabled", "auto", "state", "job", "schedule", "restrict_schedule", "retention_policy", "lifetime_value", "lifetime_unit", "periodic_snapshot_tasks", "properties", "encryption", "readonly"];
+
+/**
+ * SSH connections (keychain credentials) may be looked up ONLY like this: type SSH_CREDENTIALS,
+ * and only their id and name. Their other fields hold host keys and point at private keys.
+ */
+const KEYCHAIN_SAFE_FIELDS = ["id", "name"];
 
 /** Changes: refused unless "Allow changes" is on. */
 const CHANGE = new Set([
@@ -43,6 +50,8 @@ const CHANGE = new Set([
   "pool.snapshot.create",
   "pool.snapshottask.create", // periodic snapshot schedule
   "pool.snapshottask.update", // enable/disable, keep; existing snapshots keep their removal date
+  "replication.create", // push over an SSH connection Ryan made; never keys
+  "replication.run", // run one task now
 ]);
 
 /** The TrueNAS role each change needs, to name it when TrueNAS refuses. */
@@ -56,6 +65,10 @@ const ROLE_FOR = {
   "pool.snapshot.create": "SNAPSHOT_WRITE",
   "pool.snapshottask.create": "SNAPSHOT_TASK_WRITE",
   "pool.snapshottask.update": "SNAPSHOT_TASK_WRITE",
+  "replication.create": "REPLICATION_TASK_WRITE",
+  "replication.run": "REPLICATION_TASK_WRITE",
+  "replication.query": "REPLICATION_TASK_READ",
+  "keychaincredential.query": "KEYCHAIN_CREDENTIAL_READ",
 };
 
 /**
@@ -113,4 +126,4 @@ function classify(method) {
   return null;
 }
 
-module.exports = { ROLE_FOR, REPLICATION_SAFE_FIELDS, classify, isGenericReadable, splitMethod, READ, CHANGE, LOGIN, QUERY_NAMESPACES, QUERY_SUFFIXES, NEVER };
+module.exports = { KEYCHAIN_SAFE_FIELDS, ROLE_FOR, REPLICATION_SAFE_FIELDS, classify, isGenericReadable, splitMethod, READ, CHANGE, LOGIN, QUERY_NAMESPACES, QUERY_SUFFIXES, NEVER };

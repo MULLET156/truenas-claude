@@ -105,6 +105,18 @@ test("replication.query only with a select of safe fields", async (t) => {
   assert.deepEqual(rows, [{ name: "suite to backup box", target_dataset: "backup/suite" }]);
 });
 
+test("keychaincredential.query only for SSH connections, only id and name", async (t) => {
+  const nas = await startFakeTrueNAS();
+  const c = client(nas);
+  t.after(() => (c.close(), nas.close()));
+  for (const params of [[], [[]], [[], { select: ["id", "name"] }], [[["type", "=", "SSH_KEY_PAIR"]], { select: ["id", "name"] }], [[["type", "=", "SSH_CREDENTIALS"]], { select: ["id", "name", "attributes"] }], [[["type", "=", "SSH_CREDENTIALS"]]], [[["type", "=", "SSH_CREDENTIALS"], ["attributes.host", "=", "x"]], { select: ["id"] }]]) {
+    await assert.rejects(c.call("keychaincredential.query", params), /only allowed for SSH connections/, JSON.stringify(params));
+  }
+  assert.equal(nas.state.calls.length, 0);
+  const rows = await c.call("keychaincredential.query", [[["type", "=", "SSH_CREDENTIALS"]], { select: ["id", "name"] }]);
+  assert.deepEqual(rows, [{ id: 3, name: "home-nas" }]);
+});
+
 test("subscriptions are limited to app logs", async (t) => {
   const nas = await startFakeTrueNAS();
   const c = client(nas);

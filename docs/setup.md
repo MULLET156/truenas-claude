@@ -29,6 +29,7 @@ That's all Claude needs to read. Later, if you want it to make changes, edit the
 | make datasets | `DATASET_WRITE` |
 | take snapshots | `SNAPSHOT_WRITE` |
 | set up or change periodic snapshot schedules | `SNAPSHOT_TASK_WRITE` |
+| set up and run replication (copies to another TrueNAS) | `REPLICATION_TASK_WRITE` (and `KEYCHAIN_CREDENTIAL_READ`, part of `READONLY_ADMIN`, to find your SSH connection by name) |
 
 Also turn on **Allow changes** in the extension settings (step 4).
 
@@ -80,6 +81,8 @@ If you ever replace or renew the NAS's certificate, the connector stops and says
 - "Are the suite's backups OK? When was the last snapshot?"
 
 ## Adding another TrueNAS box
+
+**If the box is at another place** (for example at home), first connect the two places privately: install **Tailscale** on that TrueNAS (it's in Apps) and on this PC, or use a WireGuard VPN on the router. Use the box's Tailscale name or private address below. **Don't open TrueNAS's web/API port to the internet** (no port forward, no dynamic-DNS name pointing at it), and don't use `http` / port 80: the connector won't connect that way.
 
 1. On the other box, do steps 1 and 2 there: make a `claude` user with `READONLY_ADMIN`, and its API key.
 2. In Claude Desktop → Settings → Extensions → TrueNAS → **Configure**, fill in **TrueNAS host 2**:
