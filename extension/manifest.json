@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "truenas",
   "display_name": "TrueNAS",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Let Claude check and care for the office TrueNAS box: health, alerts, pools, space, snapshots, apps and app logs, with a one-call check of the Dental Office Suite and its backups. Changes (restart or update an app, install an app from YAML, make a dataset or snapshot) only with \"Allow changes\". Independent project, not affiliated with iXsystems.",
   "long_description": "Talks to TrueNAS SCALE 25.10 over its JSON-RPC WebSocket API (wss://<NAS>/api/current), the API that replaces the old REST API. The connection is pinned to the NAS's own certificate: the API key is sent only after the certificate matches the fingerprint in the settings. Read-only unless you turn on \"Allow changes\", and Claude asks before each change. There's no \"call any method\" tool, nothing reads files on the NAS, and anything that looks like a key, token or password is hidden from results and logs.",
   "author": {
@@ -25,12 +25,31 @@
       ],
       "env": {
         "NAS_ADDRESS": "${user_config.address}",
+        "NAS_CODENAME": "${user_config.codename}",
         "NAS_USERNAME": "${user_config.username}",
         "NAS_API_KEY": "${user_config.api_key}",
         "NAS_CERT_FINGERPRINT": "${user_config.cert_fingerprint}",
         "NAS_ALLOW_CHANGES": "${user_config.allow_changes}",
         "NAS_CHECK_UPDATES": "${user_config.check_updates}",
-        "NAS_AUTO_UPDATE": "${user_config.auto_update}"
+        "NAS_AUTO_UPDATE": "${user_config.auto_update}",
+        "NAS2_CODENAME": "${user_config.host2_codename}",
+        "NAS2_ADDRESS": "${user_config.host2_address}",
+        "NAS2_USERNAME": "${user_config.host2_username}",
+        "NAS2_API_KEY": "${user_config.host2_api_key}",
+        "NAS2_CERT_FINGERPRINT": "${user_config.host2_cert_fingerprint}",
+        "NAS2_ALLOW_CHANGES": "${user_config.host2_allow_changes}",
+        "NAS3_CODENAME": "${user_config.host3_codename}",
+        "NAS3_ADDRESS": "${user_config.host3_address}",
+        "NAS3_USERNAME": "${user_config.host3_username}",
+        "NAS3_API_KEY": "${user_config.host3_api_key}",
+        "NAS3_CERT_FINGERPRINT": "${user_config.host3_cert_fingerprint}",
+        "NAS3_ALLOW_CHANGES": "${user_config.host3_allow_changes}",
+        "NAS4_CODENAME": "${user_config.host4_codename}",
+        "NAS4_ADDRESS": "${user_config.host4_address}",
+        "NAS4_USERNAME": "${user_config.host4_username}",
+        "NAS4_API_KEY": "${user_config.host4_api_key}",
+        "NAS4_CERT_FINGERPRINT": "${user_config.host4_cert_fingerprint}",
+        "NAS4_ALLOW_CHANGES": "${user_config.host4_allow_changes}"
       }
     }
   },
@@ -109,9 +128,16 @@
     }
   ],
   "user_config": {
+    "codename": {
+      "type": "string",
+      "title": "Codename (this TrueNAS)",
+      "description": "A short name you'll use for this box in commands, like office. Lowercase letters, digits and dashes.",
+      "default": "office",
+      "required": true
+    },
     "address": {
       "type": "string",
-      "title": "NAS address",
+      "title": "NAS address (this TrueNAS)",
       "description": "The TrueNAS box's address on the office network.",
       "default": "192.168.1.200",
       "required": true
@@ -137,8 +163,122 @@
     },
     "allow_changes": {
       "type": "boolean",
-      "title": "Allow changes",
+      "title": "Allow changes (this TrueNAS)",
       "description": "Let Claude restart, stop, start and update apps, install an app from YAML, and make datasets and snapshots. Claude asks before each change. Nothing that deletes is included.",
+      "default": false,
+      "required": false
+    },
+    "host2_codename": {
+      "type": "string",
+      "title": "TrueNAS host 2: codename",
+      "description": "To add another TrueNAS box, fill in host 2: a short name for it, like backup. Leave host 2 empty if you don't need it.",
+      "required": false
+    },
+    "host2_address": {
+      "type": "string",
+      "title": "TrueNAS host 2: address",
+      "description": "Its address on the network, e.g. 192.168.1.201.",
+      "required": false
+    },
+    "host2_username": {
+      "type": "string",
+      "title": "TrueNAS host 2: user name",
+      "description": "The TrueNAS user its API key belongs to (for example claude).",
+      "required": false
+    },
+    "host2_api_key": {
+      "type": "string",
+      "title": "TrueNAS host 2: API key",
+      "description": "Made on that box: user menu → My API Keys → Add. Kept in Windows secure storage.",
+      "sensitive": true,
+      "required": false
+    },
+    "host2_cert_fingerprint": {
+      "type": "string",
+      "title": "TrueNAS host 2: certificate fingerprint",
+      "description": "Leave empty at first; nas_connection_check with this host's codename shows it (without sending the key).",
+      "required": false
+    },
+    "host2_allow_changes": {
+      "type": "boolean",
+      "title": "TrueNAS host 2: allow changes",
+      "description": "Let Claude make changes on this box (it asks first each time).",
+      "default": false,
+      "required": false
+    },
+    "host3_codename": {
+      "type": "string",
+      "title": "TrueNAS host 3: codename",
+      "description": "To add another TrueNAS box, fill in host 3: a short name for it, like backup. Leave host 3 empty if you don't need it.",
+      "required": false
+    },
+    "host3_address": {
+      "type": "string",
+      "title": "TrueNAS host 3: address",
+      "description": "Its address on the network, e.g. 192.168.1.201.",
+      "required": false
+    },
+    "host3_username": {
+      "type": "string",
+      "title": "TrueNAS host 3: user name",
+      "description": "The TrueNAS user its API key belongs to (for example claude).",
+      "required": false
+    },
+    "host3_api_key": {
+      "type": "string",
+      "title": "TrueNAS host 3: API key",
+      "description": "Made on that box: user menu → My API Keys → Add. Kept in Windows secure storage.",
+      "sensitive": true,
+      "required": false
+    },
+    "host3_cert_fingerprint": {
+      "type": "string",
+      "title": "TrueNAS host 3: certificate fingerprint",
+      "description": "Leave empty at first; nas_connection_check with this host's codename shows it (without sending the key).",
+      "required": false
+    },
+    "host3_allow_changes": {
+      "type": "boolean",
+      "title": "TrueNAS host 3: allow changes",
+      "description": "Let Claude make changes on this box (it asks first each time).",
+      "default": false,
+      "required": false
+    },
+    "host4_codename": {
+      "type": "string",
+      "title": "TrueNAS host 4: codename",
+      "description": "To add another TrueNAS box, fill in host 4: a short name for it, like backup. Leave host 4 empty if you don't need it.",
+      "required": false
+    },
+    "host4_address": {
+      "type": "string",
+      "title": "TrueNAS host 4: address",
+      "description": "Its address on the network, e.g. 192.168.1.201.",
+      "required": false
+    },
+    "host4_username": {
+      "type": "string",
+      "title": "TrueNAS host 4: user name",
+      "description": "The TrueNAS user its API key belongs to (for example claude).",
+      "required": false
+    },
+    "host4_api_key": {
+      "type": "string",
+      "title": "TrueNAS host 4: API key",
+      "description": "Made on that box: user menu → My API Keys → Add. Kept in Windows secure storage.",
+      "sensitive": true,
+      "required": false
+    },
+    "host4_cert_fingerprint": {
+      "type": "string",
+      "title": "TrueNAS host 4: certificate fingerprint",
+      "description": "Leave empty at first; nas_connection_check with this host's codename shows it (without sending the key).",
+      "required": false
+    },
+    "host4_allow_changes": {
+      "type": "boolean",
+      "title": "TrueNAS host 4: allow changes",
+      "description": "Let Claude make changes on this box (it asks first each time).",
       "default": false,
       "required": false
     },

@@ -18,6 +18,10 @@ Follow **[docs/setup.md](docs/setup.md)**. In short:
 4. Fill in the address, the user name and the API key. Leave the fingerprint empty for now.
 5. Ask Claude to "run nas_connection_check". It shows the NAS's certificate fingerprint without sending the key. Check it in Chrome, then paste it into the settings.
 
+## Several TrueNAS boxes
+
+Each box has a short **codename** you use in commands, like "check backups on **backup**". The first box is the original settings (codename `office` unless you change it). To add another, fill in **TrueNAS host 2** (or 3, or 4) in the extension's settings: codename, address, user name, API key and, after the first `nas_connection_check`, the certificate fingerprint. Each box has its own **allow changes**. With more than one box, Claude asks which one you mean when you don't say.
+
 ## What it can do
 
 **Read** (always available):

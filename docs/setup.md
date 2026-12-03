@@ -78,6 +78,21 @@ If you ever replace or renew the NAS's certificate, the connector stops and says
 - "Show me the errors from tdc-dashboard in the last 30 minutes."
 - "Are the suite's backups OK? When was the last snapshot?"
 
+## Adding another TrueNAS box
+
+1. On the other box, do steps 1 and 2 there: make a `claude` user with `READONLY_ADMIN`, and its API key.
+2. In Claude Desktop → Settings → Extensions → TrueNAS → **Configure**, fill in **TrueNAS host 2**:
+   - **codename:** a short name for it, e.g. `backup`. Lowercase letters, digits and dashes.
+   - **address:** its address on the network.
+   - **user name:** `claude`.
+   - **API key:** paste the key from that box.
+   - **certificate fingerprint:** leave empty for now.
+   - **allow changes:** off to start.
+3. Ask **"nas_connection_check on backup"** (with your codename). It shows that box's fingerprint without sending the key. Check it in Chrome against `https://<that box's address>`, then paste it into **TrueNAS host 2: certificate fingerprint**.
+4. Ask **"nas_connection_check"** with no codename: it checks every box and lists them.
+
+From then on, say which box in your commands ("is anything wrong on office?", "show the pools on backup"). If you don't, Claude asks.
+
 ## When something's wrong
 
 | Claude says | Do this |
