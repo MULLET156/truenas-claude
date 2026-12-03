@@ -221,7 +221,19 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
           return { connected: false, settings, problem: e.message };
         }
         const [info, me] = await Promise.all([nas.call("system.info"), nas.call("auth.me").catch(() => null)]);
-        const priv = (me && me.privilege) || {};
+        let priv = (me && me.privilege) || {};
+        // For API-key sign-ins TrueNAS may leave the roles out of auth.me: work them out from the
+        // privileges of the groups this user is in (gids from auth.me).
+        if (me && !Array.isArray(priv.roles)) {
+          const gids = new Set([me.pw_gid, ...(Array.isArray(me.grouplist) ? me.grouplist : [])].filter((g) => g !== undefined && g !== null));
+          try {
+            const privs = (await nas.call("privilege.query", [[], { select: ["name", "local_groups", "roles"] }])) || [];
+            const mine = privs.filter((pv) => (pv.local_groups || []).some((g) => gids.has(g.gid)));
+            if (mine.length) priv = { name: mine.map((pv) => pv.name).join(", "), roles: [...new Set(mine.flatMap((pv) => pv.roles || []))] };
+          } catch {
+            /* the role may not allow privilege.query; leave it unknown */
+          }
+        }
         return {
           connected: true,
           settings,

@@ -47,6 +47,14 @@ test("nas_connection_check shows version, user, roles and fingerprint", async (t
   assert.ok(!JSON.stringify(r).includes(nas.apiKey), "the key never appears");
 });
 
+test("nas_connection_check finds the roles from group privileges when auth.me leaves them out", async (t) => {
+  const { run } = await setup(t, { fake: { meWithoutPrivilege: true } });
+  const r = await run("nas_connection_check");
+  assert.equal(r.connected, true);
+  assert.deepEqual(r.roles, ["READONLY_ADMIN"]);
+  assert.equal(r.privilege, "Read-Only Administrator");
+});
+
 test("nas_connection_check without a fingerprint shows the NAS's and sends no key", async (t) => {
   const { nas, run } = await setup(t, { client: { fingerprint: "" } });
   const r = await run("nas_connection_check");

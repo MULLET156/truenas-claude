@@ -112,8 +112,10 @@ function buildExtension() {
   if (JSON.stringify(onDisk) !== JSON.stringify([...CORE].sort())) {
     throw new Error(`core/ has ${onDisk.join(", ")} but the build packs ${CORE.join(", ")}: update CORE in scripts/build.js`);
   }
+  // The name shown in Claude Desktop carries the version ("TrueNAS 0.2.2"), added here so it can't go stale.
+  manifest.display_name = `${String(manifest.display_name).replace(/\s+\d+\.\d+\.\d+$/, "")} ${manifest.version}`;
   const entries = [
-    { name: "manifest.json", data: read("extension/manifest.json") },
+    { name: "manifest.json", data: Buffer.from(JSON.stringify(manifest, null, 2) + "\n") },
     { name: "server/index.js", data: read("extension/server/index.js") },
     { name: "server/main.js", data: read("extension/server/main.js") },
     { name: "server/self-update.js", data: read("extension/server/self-update.js") },
