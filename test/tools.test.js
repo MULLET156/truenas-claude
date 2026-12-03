@@ -94,8 +94,8 @@ test("nas_system_info, nas_alerts, nas_pools", async (t) => {
 test("nas_datasets lists only that path (not similarly named siblings)", async (t) => {
   const { run } = await setup(t);
   const r = await run("nas_datasets", { under: "/mnt/TDCPOOL/APPS" });
-  assert.deepEqual(r.datasets.map((d) => d.dataset), ["TDCPOOL/APPS", "TDCPOOL/APPS/opendental-gateway"]);
-  assert.equal(r.datasets[1].used, "4.8 MiB");
+  assert.deepEqual(r.datasets.map((d) => d.dataset), ["TDCPOOL/APPS", "TDCPOOL/APPS/dental-office-suite", "TDCPOOL/APPS/dental-office-suite/gateway", "TDCPOOL/APPS/locked-one", "TDCPOOL/APPS/opendental-gateway"]);
+  assert.equal(r.datasets[4].used, "4.8 MiB");
   await assert.rejects(run("nas_datasets", { under: "NOPE" }), /no dataset NOPE/);
   await assert.rejects(run("nas_datasets", { under: "../etc" }), /dataset name/);
 });
@@ -374,4 +374,19 @@ test("restart says it restarts every part of the suite", async (t) => {
   assert.match(tools.nas_app_restart.description, /can't restart just one container/);
   assert.match(tools.nas_app_restart.description, /every part/);
   assert.ok(!tools.nas_app_restart_service, "TrueNAS 25.10 has no per-container restart");
+});
+
+test("nas_datasets: an encrypted child under an unencrypted parent shows as encrypted (issue #7)", async (t) => {
+  const { run } = await setup(t);
+  const r = await run("nas_datasets", { under: "TDCPOOL/APPS" });
+  const by = Object.fromEntries(r.datasets.map((d) => [d.dataset, d]));
+  assert.equal(by["TDCPOOL/APPS"].encrypted, false);
+  assert.equal(by["TDCPOOL/APPS"].encryption_root, null);
+  assert.equal(by["TDCPOOL/APPS/dental-office-suite"].encrypted, true);
+  assert.equal(by["TDCPOOL/APPS/dental-office-suite"].encryption_root, "TDCPOOL/APPS/dental-office-suite");
+  assert.equal(by["TDCPOOL/APPS/dental-office-suite"].locked, false);
+  assert.equal(by["TDCPOOL/APPS/dental-office-suite/gateway"].encrypted, true, "a child inherits its parent's encryption");
+  assert.equal(by["TDCPOOL/APPS/dental-office-suite/gateway"].encryption_root, "TDCPOOL/APPS/dental-office-suite", "and shows which dataset holds the key");
+  assert.equal(by["TDCPOOL/APPS/locked-one"].locked, true);
+  assert.equal(by["TDCPOOL/APPS/dental-office-suite"].mountpoint, "/mnt/TDCPOOL/APPS/dental-office-suite");
 });

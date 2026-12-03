@@ -19,6 +19,11 @@ const { filterEvents, formatLine } = require("./logs");
 const SUITE_APP = "dental-office-suite";
 const LOG_STATES = ["RUNNING", "CRASHED", "DEPLOYING"];
 const SNAPSHOT_MAX_AGE_HOURS = 26;
+// TrueNAS fills in encrypted, encryption_root, key_loaded/locked and mountpoint only when these ZFS
+// properties are asked for (plugins/pool_/dataset.py). Leaving them out made 0.3.0 and earlier show
+// encrypted: false for an encrypted dataset (issue #7).
+const DATASET_PROPERTIES = ["used", "available", "usedbysnapshots", "quota", "refquota", "compressratio", "mountpoint", "encryption", "encryptionroot", "keystatus", "keyformat"];
+const propText = (v) => (v && typeof v === "object" ? (v.value !== undefined ? v.value : v.rawvalue) : v);
 
 /** "ghcr.io/mullet156/tdc-dashboard:latest" -> { image: "ghcr.io/mullet156/tdc-dashboard", tag: "latest" } */
 function splitImage(ref) {
@@ -323,7 +328,7 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
     },
     {
       name: "nas_datasets",
-      description: "Space used by datasets under a path, e.g. TDCPOOL/APPS. Shows used, available, used by snapshots and quota for each dataset. Never shows what's inside them.",
+      description: "Space used by datasets under a path, e.g. TDCPOOL/APPS. Shows used, available, used by snapshots, quota and encryption (encrypted, which dataset holds the key: encryption_root, and whether it's locked) for each dataset. Never shows what's inside them.",
       inputSchema: {
         type: "object",
         properties: {
@@ -338,7 +343,7 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
         need(!root || DATASET_PATH.test(root), "under must be a dataset name like TDCPOOL/APPS.");
         const max = int(limit, "limit", { min: 1, max: 500, def: 100 });
         const filters = root ? [["id", "^", root]] : [];
-        const rows = (await nas.call("pool.dataset.query", [filters, { extra: { flat: true, retrieve_children: false, retrieve_user_props: false, properties: ["used", "available", "usedbysnapshots", "quota", "refquota", "compressratio"] } }])) || [];
+        const rows = (await nas.call("pool.dataset.query", [filters, { extra: { flat: true, retrieve_children: false, retrieve_user_props: false, properties: DATASET_PROPERTIES } }])) || [];
         const picked = rows.filter((d) => !root || d.id === root || d.id.startsWith(root + "/")).sort((a, b) => a.id.localeCompare(b.id));
         if (root && !picked.length) throw new NasError(`There's no dataset ${root}.`, { code: "ENOENT" });
         return {
@@ -352,9 +357,10 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
             used_by_snapshots: human(propBytes(d.usedbysnapshots)),
             quota: propBytes(d.quota) ? human(propBytes(d.quota)) : null,
             compression_ratio: prop(d.compressratio) ? d.compressratio.value : null,
-            encrypted: !!d.encrypted,
-            locked: !!d.locked,
-            mountpoint: d.mountpoint || null,
+            encrypted: typeof d.encrypted === "boolean" ? d.encrypted : null,
+            encryption_root: d.encrypted ? propText(d.encryption_root) || null : null,
+            locked: typeof d.locked === "boolean" ? d.locked : null,
+            mountpoint: propText(d.mountpoint) || null,
           })),
         };
       },
