@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 — 2026-12-02
+
+- **Several TrueNAS boxes, each with a codename.** Claude Desktop's settings form can't add fields on demand, so there are ready-made slots. The original settings are this TrueNAS (codename `office` unless renamed), and **TrueNAS host 2, 3 and 4** each take a codename, address, user name, API key (Windows secure storage), certificate fingerprint and their own **allow changes**. Fill one in to add a box.
+- **Every tool takes `nas` (the codename).** With one box it's optional. With several, a tool called without it answers with the list of codenames so Claude asks which. `nas_connection_check` without one checks every box. Every result says which box it came from.
+- **Each box is kept apart:** its own pinned certificate, sign-in, key and "Allow changes". A box whose certificate doesn't match is sent nothing, and one box's key is never offered to another (tested with two fake boxes).
+- **The name is plain "TrueNAS" again.** 0.2.2's "TrueNAS 0.2.2" made Claude Desktop rename the tools (`TrueNAS_0_2_2__nas_…`) with every version, which resets their permissions. The version now shows at the start of the extension's description and in `nas_connection_check`.
+
 ## 0.2.2 — 2026-12-02
 
 - **The version is in the name.** Claude Desktop now lists the extension as "TrueNAS 0.2.2" (the build adds the number, so it always matches). That name shows the version installed from the `.mcpb` file. After the connector updates itself, `nas_connection_check` shows the version actually running (`connector.running`). The extension's id stays `truenas`, so settings and tool names are kept.

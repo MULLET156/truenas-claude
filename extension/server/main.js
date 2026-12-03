@@ -25,6 +25,7 @@ const { buildTools } = load("tools");
 const { createMcpHandler, serveStdio } = load("mcp-stdio");
 const { createUpdateChecker, withUpdateNotice } = load("update-check");
 const { redactText } = load("redact");
+const { readHosts, buildMultiHostTools } = load("hosts");
 
 const log = (...a) => console.error("[truenas]", ...a.map((x) => redactText(String(x))));
 
@@ -36,20 +37,16 @@ function setting(name, fallback = "") {
 const on = (name, def) => setting(name, def ? "true" : "false").toLowerCase() === "true";
 
 const INSTRUCTIONS =
-  "The office TrueNAS box (Toledo Dental Care). The Dental Office Suite runs as one app, dental-office-suite, with one container per part (tdc-dashboard, tdc-gateway, tdc-daysheet, tdc-finder, tdc-voice, tdc-numbers, tdc-insurance, tdc-setup…). For 'is something wrong?', start with nas_suite_check. Read-only unless 'Allow changes' is on. Before any CHANGE tool, say exactly what will change (app, dataset or snapshot name) and wait for the user's yes. TrueNAS can't restart one container: restarting, stopping or updating the suite restarts every part, so everyone loses it for a short time; avoid clinic hours (Mon–Wed 8–5, Thu 8–2) unless the user says it's fine. Before nas_app_install_yaml, show the complete YAML. Never ask for, repeat or invent API keys, passwords or tokens; never put them in YAML. This connector can't read files on the NAS and never shows patient data.";
+  "The office TrueNAS box (Toledo Dental Care). There can be several TrueNAS boxes, each with a codename (the nas input on every tool); with more than one, always name the box, and for anything that touches two boxes (like a backup from one to the other) say which box each step runs on. The Dental Office Suite runs as one app, dental-office-suite, with one container per part (tdc-dashboard, tdc-gateway, tdc-daysheet, tdc-finder, tdc-voice, tdc-numbers, tdc-insurance, tdc-setup…). For 'is something wrong?', start with nas_suite_check. Read-only unless 'Allow changes' is on. Before any CHANGE tool, say exactly what will change (app, dataset or snapshot name) and wait for the user's yes. TrueNAS can't restart one container: restarting, stopping or updating the suite restarts every part, so everyone loses it for a short time; avoid clinic hours (Mon–Wed 8–5, Thu 8–2) unless the user says it's fine. Before nas_app_install_yaml, show the complete YAML. Never ask for, repeat or invent API keys, passwords or tokens; never put them in YAML. This connector can't read files on the NAS and never shows patient data.";
 
 /** Build everything without connecting (also used by the self-updater's test start). */
 function buildAll() {
-  const allowChanges = on("NAS_ALLOW_CHANGES", false);
-  const nas = createClient({
-    host: setting("NAS_ADDRESS", "192.168.1.200"),
-    apiKey: setting("NAS_API_KEY"),
-    username: setting("NAS_USERNAME"),
-    fingerprint: setting("NAS_CERT_FINGERPRINT"),
-    allowChanges,
-    log,
-  });
-  return { nas, allowChanges, tools: buildTools(nas, { allowChanges }) };
+  const { hosts, problems } = readHosts((name, fallback) => setting(name, fallback));
+  for (const p of problems) log(p);
+  const makeClient = (h) =>
+    createClient({ host: h.address, apiKey: h.apiKey, username: h.username, fingerprint: h.fingerprint, allowChanges: h.allowChanges, log: (...a) => log(`[${h.codename}]`, ...a) });
+  const tools = buildMultiHostTools(hosts, { makeClient, buildTools, problems });
+  return { hosts, problems, tools };
 }
 
 /** Show the self-updater's state in nas_connection_check, and check GitHub again now and then. */
@@ -74,7 +71,7 @@ function withSelfUpdateStatus(tools, selfUpdate) {
  */
 function run({ version, selfUpdate = null } = {}) {
   const built = buildAll();
-  const { nas, allowChanges } = built;
+  const { hosts } = built;
   let tools = built.tools;
   if (selfUpdate) {
     tools = withSelfUpdateStatus(tools, selfUpdate);
@@ -85,9 +82,10 @@ function run({ version, selfUpdate = null } = {}) {
   }
   const handler = createMcpHandler({ name: "truenas", version, tools, log, instructions: INSTRUCTIONS });
   serveStdio(handler, { log });
-  log(
-    `started v${version}${selfUpdate ? " (updates itself)" : ""}; NAS ${nas.host}:${nas.port}; changes ${allowChanges ? "allowed" : "off"}; fingerprint ${nas.hasPin ? "set" : "NOT set"}; key ${nas.hasKey ? "set" : "NOT set"}`
-  );
+  log(`started v${version}${selfUpdate ? " (updates itself)" : ""}; ${hosts.length} TrueNAS host(s)`);
+  for (const h of hosts) {
+    log(`  ${h.codename}: ${h.address}; changes ${h.allowChanges ? "allowed" : "off"}; fingerprint ${h.fingerprint ? "set" : "NOT set"}; key ${h.apiKey ? "set" : "NOT set"}`);
+  }
 }
 
 module.exports = { run, buildAll, INSTRUCTIONS };
