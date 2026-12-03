@@ -5,10 +5,10 @@ const { createClient } = require("../core/truenas");
 const { buildTools } = require("../core/tools");
 const { startFakeTrueNAS } = require("./fake-truenas");
 
-async function setup(t, { allowChanges = false, fake = {}, client = {} } = {}) {
+async function setup(t, { allowChanges = false, fake = {}, client = {}, now: realNow = false } = {}) {
   const nas = await startFakeTrueNAS(fake);
   const c = createClient({ host: nas.host, port: nas.port, fingerprint: nas.fingerprint, apiKey: nas.apiKey, username: nas.user, allowChanges, ...client });
-  const tools = Object.fromEntries(buildTools(c, { allowChanges, now: () => new Date(2026, 10, 29, 21, 5), appWait: { interval: 10, timeout: 2000 } }).map((x) => [x.name, x]));
+  const tools = Object.fromEntries(buildTools(c, { allowChanges, now: realNow ? () => new Date(nas.nowMs) : () => new Date(2026, 10, 29, 21, 5), appWait: { interval: 10, timeout: 2000 } }).map((x) => [x.name, x]));
   t.after(() => (c.close(), nas.close()));
   // Fast job polling in tests.
   const runJob = c.runJob;
@@ -104,7 +104,7 @@ test("nas_snapshots: newest first and newest per dataset", async (t) => {
 test("nas_apps never asks TrueNAS for app settings", async (t) => {
   const { nas, run } = await setup(t);
   const r = await run("nas_apps");
-  assert.equal(r.count, 2);
+  assert.equal(r.count, 3);
   const gw = r.apps.find((a) => a.name === "opendental-gateway");
   assert.equal(gw.state, "RUNNING");
   assert.equal(gw.image_updates_available, true);
@@ -112,7 +112,7 @@ test("nas_apps never asks TrueNAS for app settings", async (t) => {
   assert.deepEqual(r.apps.find((a) => a.name === "web").ports, ["0.0.0.0:8080->80/tcp"]);
   for (const call of nas.state.calls) assert.ok(!JSON.stringify(call.params).includes("retrieve_config"));
   assert.ok(!nas.methods().includes("app.config"));
-  await assert.rejects(run("nas_apps", { name: "nope" }), /no app named "nope".*opendental-gateway, web/);
+  await assert.rejects(run("nas_apps", { name: "nope" }), /no app named "nope".*opendental-gateway, web, dental-office-suite/);
 });
 
 test("nas_app_logs returns the tail with keys and tokens hidden", async (t) => {
@@ -231,4 +231,139 @@ test("no tool result ever carries a secret-looking field", async (t) => {
   const s = JSON.stringify(r);
   assert.ok(!s.includes("should-never-show"));
   assert.ok(!s.includes(nas.apiKey));
+});
+
+// ------------------------------------------------------------------ 0.2.0: Dental Office Suite
+
+test("nas_app_logs: several containers and no service -> lists them and asks", async (t) => {
+  const { nas, run } = await setup(t);
+  const r = await run("nas_app_logs", { app_name: "dental-office-suite" });
+  assert.equal(r.needs_service, true);
+  assert.match(r.question, /8 parts/);
+  assert.deepEqual(r.services.map((s) => s.service), ["tdc-setup", "tdc-gateway", "tdc-dashboard", "tdc-daysheet", "tdc-voice", "tdc-numbers", "tdc-finder", "tdc-insurance"]);
+  assert.equal(nas.state.subscriptions.length, 0, "no log was read before the user chose");
+});
+
+test("nas_app_logs: service, grep and since_minutes, private details hidden", async (t) => {
+  const { nas, run } = await setup(t, { now: true });
+  const all = await run("nas_app_logs", { app_name: "dental-office-suite", service: "tdc-dashboard" });
+  assert.equal(all.lines, 7);
+  const s = JSON.stringify(all);
+  for (const leak of ["1432", "date=2026", "jane.doe", "555-0134"]) assert.ok(!s.includes(leak), leak);
+  assert.match(all.log[1], /GET \/daysheet\?\[hidden\] 200/);
+  assert.match(all.log[2], /\/v1\/patients\/\[hidden\] failed: ECONNREFUSED/);
+
+  const g = await run("nas_app_logs", { app_name: "dental-office-suite", service: "tdc-dashboard", grep: "ERROR" });
+  assert.equal(g.lines, 1);
+  assert.match(g.log[0], /ECONNREFUSED/);
+  const tail = nas.state.subscriptions.at(-1);
+  assert.ok(tail.tail_lines >= 2000, "a filtered read looks further back");
+
+  const recent = await run("nas_app_logs", { app_name: "dental-office-suite", service: "tdc-dashboard", since_minutes: 15 });
+  assert.equal(recent.lines, 3);
+  assert.match(recent.log[2], /PatNum=\[hidden\]/);
+
+  // grep sees only the cleaned text, so it can't find what was hidden.
+  assert.equal((await run("nas_app_logs", { app_name: "dental-office-suite", service: "tdc-dashboard", grep: "1432" })).lines, 0);
+  assert.equal((await run("nas_app_logs", { app_name: "dental-office-suite", service: "tdc-dashboard", grep: "jane" })).lines, 0);
+
+  const long = await run("nas_app_logs", { app_name: "dental-office-suite", service: "tdc-insurance", lines: 1 });
+  const text = long.log[0].slice(long.log[0].indexOf("  ") + 2);
+  assert.equal(text.length, 500);
+  assert.ok(text.endsWith("…"));
+  await assert.rejects(run("nas_app_logs", { app_name: "dental-office-suite", service: "nope" }), /no service "nope"/);
+  await assert.rejects(run("nas_app_logs", { app_name: "dental-office-suite", service: "tdc-dashboard", since_minutes: 0 }), /since_minutes/);
+});
+
+test("nas_suite_check: every part with state, tag, verdict and recent problems newest first", async (t) => {
+  const { run } = await setup(t, { now: true });
+  const r = await run("nas_suite_check");
+  assert.equal(r.app, "dental-office-suite");
+  const by = Object.fromEntries(r.parts.map((p) => [p.service, p]));
+  assert.equal(r.parts.length, 8);
+  assert.equal(by["tdc-setup"].verdict, "OK (ran once at start and finished)");
+  assert.equal(by["tdc-gateway"].verdict, "OK", "a 5-hour-old error doesn't count");
+  assert.equal(by["tdc-numbers"].verdict, "OK");
+  assert.equal(by["tdc-daysheet"].verdict, "crashed");
+  assert.match(by["tdc-voice"].verdict, /^OK \(starting up\)/);
+  assert.equal(by["tdc-voice"].health, "not healthy yet (starting, or failing its health check)");
+  assert.equal(by["tdc-dashboard"].verdict, "errors in the last hour");
+  assert.equal(by["tdc-finder"].verdict, "errors in the last hour", "a timeout counts");
+  assert.equal(by["tdc-daysheet"].tag, "1.4.2");
+  assert.equal(by["tdc-dashboard"].tag, "latest");
+  assert.equal(by["tdc-dashboard"].image, "ghcr.io/mullet156/tdc-dental-dashboard");
+  assert.match(by["tdc-insurance"].tag, /^sha256:/);
+  const dash = by["tdc-dashboard"].problem_lines;
+  assert.equal(dash.length, 4);
+  assert.match(dash[0], /at fetchGateway/, "newest first (stack trace)");
+  assert.match(dash[1], /502/);
+  assert.match(dash[2], /WARN slow/);
+  assert.match(dash[3], /ECONNREFUSED/);
+  assert.ok(!JSON.stringify(r).match(/1432|jane\.doe|555-0134/));
+  assert.equal(by["tdc-dashboard"].up_for, null);
+  assert.match(r.summary, /need a look/);
+  assert.match(r.summary, /tdc-daysheet \(crashed\)/);
+
+  const narrow = await run("nas_suite_check", { minutes: 12, problem_lines: 1 });
+  const d2 = narrow.parts.find((p) => p.service === "tdc-dashboard");
+  assert.equal(d2.problems_in_window, 2);
+  assert.equal(d2.problem_lines.length, 1);
+  assert.equal(d2.verdict, "errors in the last 12 minutes");
+  await assert.rejects(run("nas_suite_check", { app_name: "nope" }), /no app named/);
+});
+
+test("nas_suite_check works for a stopped suite without reading logs", async (t) => {
+  const { nas, run } = await setup(t, { now: true });
+  nas.state.apps.find((a) => a.name === "dental-office-suite").state = "STOPPED";
+  const r = await run("nas_suite_check");
+  assert.equal(r.app_state, "STOPPED");
+  assert.ok(r.parts.every((p) => /STOPPED/.test(p.log_note)));
+  assert.equal(nas.state.subscriptions.length, 0);
+});
+
+test("nas_backup_check: finds the suite's dataset, tasks, newest snapshot, replication (no SSH key)", async (t) => {
+  const { nas, run } = await setup(t, { now: true });
+  const r = await run("nas_backup_check");
+  assert.equal(r.dataset, "TDCPOOL/dental-office-suite");
+  assert.match(r.found_by, /dataset named dental-office-suite/);
+  assert.equal(r.verdict, "OK");
+  assert.deepEqual(r.warnings, []);
+  assert.equal(r.snapshot_tasks.length, 1);
+  assert.equal(r.snapshot_tasks[0].keep_for, "30 day");
+  assert.equal(r.newest_snapshot.snapshot, "TDCPOOL/dental-office-suite@auto-new");
+  assert.equal(r.newest_snapshot.age_hours, 3);
+  assert.equal(r.replication.length, 1);
+  assert.equal(r.replication[0].to, "backup/suite");
+  const s = JSON.stringify(r);
+  assert.ok(!s.includes("ssh-ed25519") && !s.includes("ssh_credentials") && !s.includes("10.0.0.9"));
+  const call = nas.state.calls.find((c) => c.method === "replication.query");
+  assert.ok(!call.params[1].select.includes("ssh_credentials"));
+});
+
+test("nas_backup_check warns: no task, old snapshot, no replication", async (t) => {
+  const { run } = await setup(t, { now: true, fake: { snapshotTasks: [], suiteSnapshotHours: 30, replications: [] } });
+  const r = await run("nas_backup_check");
+  assert.equal(r.verdict, "needs a look");
+  assert.match(r.warnings.join(" "), /No periodic snapshot task/);
+  assert.match(r.warnings.join(" "), /30 hours old \(more than 26\)/);
+  assert.match(r.note, /No replication task/);
+  const other = await run("nas_backup_check", { dataset: "TDCPOOL/APPS" });
+  assert.equal(other.snapshot_tasks.length, 0);
+  await assert.rejects(run("nas_backup_check", { dataset: "TDCPOOL/NOPE" }), /no dataset/);
+});
+
+test("nas_backup_check: a disabled task and no snapshots are warned about", async (t) => {
+  const { nas, run } = await setup(t, { now: true });
+  nas.state.snapshotTasks[0].enabled = false;
+  nas.state.snapshots = nas.state.snapshots.filter((x) => x.dataset !== "TDCPOOL/dental-office-suite");
+  const r = await run("nas_backup_check");
+  assert.match(r.warnings.join(" "), /turned off/);
+  assert.match(r.warnings.join(" "), /no snapshots at all/);
+});
+
+test("restart says it restarts every part of the suite", async (t) => {
+  const { tools } = await setup(t);
+  assert.match(tools.nas_app_restart.description, /can't restart just one container/);
+  assert.match(tools.nas_app_restart.description, /every part/);
+  assert.ok(!tools.nas_app_restart_service, "TrueNAS 25.10 has no per-container restart");
 });

@@ -2,8 +2,8 @@
   "manifest_version": "0.3",
   "name": "truenas",
   "display_name": "TrueNAS",
-  "version": "0.1.0",
-  "description": "Let Claude check and care for the office TrueNAS box: health, alerts, pools, space, snapshots, apps and app logs. Changes (restart or update an app, install an app from YAML, make a dataset or snapshot) only with \"Allow changes\". Independent project, not affiliated with iXsystems.",
+  "version": "0.2.0",
+  "description": "Let Claude check and care for the office TrueNAS box: health, alerts, pools, space, snapshots, apps and app logs, with a one-call check of the Dental Office Suite and its backups. Changes (restart or update an app, install an app from YAML, make a dataset or snapshot) only with \"Allow changes\". Independent project, not affiliated with iXsystems.",
   "long_description": "Talks to TrueNAS SCALE 25.10 over its JSON-RPC WebSocket API (wss://<NAS>/api/current), the API that replaces the old REST API. The connection is pinned to the NAS's own certificate: the API key is sent only after the certificate matches the fingerprint in the settings. Read-only unless you turn on \"Allow changes\", and Claude asks before each change. There's no \"call any method\" tool, nothing reads files on the NAS, and anything that looks like a key, token or password is hidden from results and logs.",
   "author": {
     "name": "Ryan Millet"
@@ -29,27 +29,84 @@
         "NAS_API_KEY": "${user_config.api_key}",
         "NAS_CERT_FINGERPRINT": "${user_config.cert_fingerprint}",
         "NAS_ALLOW_CHANGES": "${user_config.allow_changes}",
-        "NAS_CHECK_UPDATES": "${user_config.check_updates}"
+        "NAS_CHECK_UPDATES": "${user_config.check_updates}",
+        "NAS_AUTO_UPDATE": "${user_config.auto_update}"
       }
     }
   },
   "tools": [
-    { "name": "nas_connection_check", "description": "Test the connection and show the user, role and certificate" },
-    { "name": "nas_system_info", "description": "Version, uptime, memory, load, update available" },
-    { "name": "nas_alerts", "description": "Current TrueNAS alerts" },
-    { "name": "nas_pools", "description": "Pool health and space" },
-    { "name": "nas_datasets", "description": "Space used by datasets under a path" },
-    { "name": "nas_snapshots", "description": "Recent snapshots and newest per dataset" },
-    { "name": "nas_apps", "description": "Installed apps, state, images, updates" },
-    { "name": "nas_app_logs", "description": "Last lines of an app's log (secrets hidden)" },
-    { "name": "nas_query", "description": "Read-only lookup for a fixed list of namespaces" },
-    { "name": "nas_app_restart", "description": "Restart an app (needs Allow changes)" },
-    { "name": "nas_app_stop", "description": "Stop an app (needs Allow changes)" },
-    { "name": "nas_app_start", "description": "Start an app (needs Allow changes)" },
-    { "name": "nas_app_update_image", "description": "Pull a newer image and redeploy (needs Allow changes)" },
-    { "name": "nas_app_install_yaml", "description": "Install a custom app from approved YAML (needs Allow changes)" },
-    { "name": "nas_dataset_create", "description": "Make an Apps dataset (needs Allow changes)" },
-    { "name": "nas_snapshot_create", "description": "Take a snapshot (needs Allow changes)" }
+    {
+      "name": "nas_connection_check",
+      "description": "Test the connection and show the user, role and certificate"
+    },
+    {
+      "name": "nas_system_info",
+      "description": "Version, uptime, memory, load, update available"
+    },
+    {
+      "name": "nas_alerts",
+      "description": "Current TrueNAS alerts"
+    },
+    {
+      "name": "nas_pools",
+      "description": "Pool health and space"
+    },
+    {
+      "name": "nas_datasets",
+      "description": "Space used by datasets under a path"
+    },
+    {
+      "name": "nas_snapshots",
+      "description": "Recent snapshots and newest per dataset"
+    },
+    {
+      "name": "nas_apps",
+      "description": "Installed apps, state, images, updates"
+    },
+    {
+      "name": "nas_app_logs",
+      "description": "Last lines of a container's log, with grep and since_minutes (private details hidden)"
+    },
+    {
+      "name": "nas_suite_check",
+      "description": "Every part of the Dental Office Suite: state, image, problems in the last hour, verdict"
+    },
+    {
+      "name": "nas_backup_check",
+      "description": "Snapshot tasks, newest snapshot and its age, replication for a dataset"
+    },
+    {
+      "name": "nas_query",
+      "description": "Read-only lookup for a fixed list of namespaces"
+    },
+    {
+      "name": "nas_app_restart",
+      "description": "Restart a whole app, every container (needs Allow changes)"
+    },
+    {
+      "name": "nas_app_stop",
+      "description": "Stop an app (needs Allow changes)"
+    },
+    {
+      "name": "nas_app_start",
+      "description": "Start an app (needs Allow changes)"
+    },
+    {
+      "name": "nas_app_update_image",
+      "description": "Pull a newer image and redeploy (needs Allow changes)"
+    },
+    {
+      "name": "nas_app_install_yaml",
+      "description": "Install a custom app from approved YAML (needs Allow changes)"
+    },
+    {
+      "name": "nas_dataset_create",
+      "description": "Make an Apps dataset (needs Allow changes)"
+    },
+    {
+      "name": "nas_snapshot_create",
+      "description": "Take a snapshot (needs Allow changes)"
+    }
   ],
   "user_config": {
     "address": {
@@ -85,10 +142,17 @@
       "default": false,
       "required": false
     },
+    "auto_update": {
+      "type": "boolean",
+      "title": "Keep this connector up to date",
+      "description": "Download new versions of this connector from GitHub by itself (checked against the release's checksums and test-started first) and use them the next time Claude starts. A new version that doesn't start is set aside and the one before is used. Sends nothing about your office. Off: only tell me about new versions.",
+      "default": true,
+      "required": false
+    },
     "check_updates": {
       "type": "boolean",
       "title": "Tell me about new versions",
-      "description": "Once a day, check GitHub for a newer version of this connector and mention it once in Claude. Sends nothing about your office.",
+      "description": "When \"Keep this connector up to date\" is off: once a day, check GitHub for a newer version and mention it once in Claude. Sends nothing about your office.",
       "default": true,
       "required": false
     }

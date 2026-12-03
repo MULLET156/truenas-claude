@@ -1,17 +1,28 @@
 {
   "name": "truenas-claude",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Connect Claude to a TrueNAS SCALE box (desktop extension) over the JSON-RPC WebSocket API, with certificate pinning. No dependencies.",
   "license": "UNLICENSED",
   "author": "Ryan Millet",
   "homepage": "https://github.com/MULLET156/truenas-claude",
-  "repository": { "type": "git", "url": "https://github.com/MULLET156/truenas-claude.git" },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MULLET156/truenas-claude.git"
+  },
   "bugs": "https://github.com/MULLET156/truenas-claude/issues",
   "private": true,
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "test": "node --test",
     "build": "node scripts/build.js"
   },
-  "keywords": ["truenas", "nas", "mcp", "claude", "zfs"]
+  "keywords": [
+    "truenas",
+    "nas",
+    "mcp",
+    "claude",
+    "zfs"
+  ]
 }

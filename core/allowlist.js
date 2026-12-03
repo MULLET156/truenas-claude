@@ -25,7 +25,12 @@ const READ = new Set([
   "core.get_jobs",
   "core.subscribe", // only for app.container_log_follow (checked in truenas.js)
   "core.unsubscribe",
+  "pool.snapshottask.query",
+  "replication.query", // only with a "select" of safe fields: its rows embed the SSH credential (checked in truenas.js)
 ]);
+
+/** The only replication fields the connector may ask for (no ssh_credentials). */
+const REPLICATION_SAFE_FIELDS = ["id", "name", "direction", "transport", "source_datasets", "target_dataset", "recursive", "enabled", "auto", "state", "schedule", "retention_policy", "lifetime_value", "lifetime_unit"];
 
 /** Changes: refused unless "Allow changes" is on. */
 const CHANGE = new Set([
@@ -93,4 +98,4 @@ function classify(method) {
   return null;
 }
 
-module.exports = { classify, isGenericReadable, splitMethod, READ, CHANGE, LOGIN, QUERY_NAMESPACES, QUERY_SUFFIXES, NEVER };
+module.exports = { REPLICATION_SAFE_FIELDS, classify, isGenericReadable, splitMethod, READ, CHANGE, LOGIN, QUERY_NAMESPACES, QUERY_SUFFIXES, NEVER };

@@ -16,7 +16,7 @@ const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"))
 /** Start the connector over stdio, send messages, collect replies and stderr. */
 function session(env, msgs) {
   return new Promise((resolve, reject) => {
-    const p = spawn(process.execPath, [ENTRY], { env: { ...process.env, NAS_CHECK_UPDATES: "false", ...env }, stdio: ["pipe", "pipe", "pipe"] });
+    const p = spawn(process.execPath, [ENTRY], { env: { ...process.env, NAS_CHECK_UPDATES: "false", NAS_AUTO_UPDATE: "false", ...env }, stdio: ["pipe", "pipe", "pipe"] });
     const want = msgs.filter((m) => m.id !== undefined).length;
     const got = [];
     let buf = "";
@@ -93,7 +93,19 @@ test("the .mcpb has the manifest, the server and every core file", () => {
   assert.equal(inside.version, pkg.version);
 });
 
-test("the packed server finds core/ next to itself", () => {
-  const src = fs.readFileSync(ENTRY, "utf8");
+test("the packed connector finds core/ next to main.js", () => {
+  const src = fs.readFileSync(path.join(ROOT, "extension/server/main.js"), "utf8");
   assert.match(src, /require\(`\.\/core\/\$\{mod\}`\)/);
+});
+
+test("the self-update download holds main.js, every core file and its version", () => {
+  const { buildConnectorTar } = require("../scripts/build");
+  const { untar } = require("../extension/server/tar");
+  const t = buildConnectorTar();
+  assert.equal(t.file, `truenas-connector-${pkg.version}.tar.gz`);
+  const files = Object.fromEntries(untar(zlib.gunzipSync(t.data)).map((f) => [f.name, f.data]));
+  assert.equal(JSON.parse(files["version.json"]).version, pkg.version);
+  assert.ok(files["server/main.js"]);
+  assert.ok(!files["server/index.js"], "the launcher only changes with a reinstall");
+  for (const f of CORE) assert.ok(files[`server/core/${f}`], f);
 });

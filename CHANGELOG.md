@@ -1,8 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-02
 
-- **License changed to "All rights reserved"** (Ryan, 2026-12-01). From the next release on, the code may be read but not copied, changed, sold or used without written permission. Earlier releases keep the MIT license they were published with.
+For troubleshooting the Dental Office Suite (one TrueNAS app, `dental-office-suite`, with one container per part), and the connector now keeps itself up to date.
+
+- **Updates itself.** It checks GitHub at start and once a day. When there's a newer regular release (never a test build), it downloads `truenas-connector-<version>.tar.gz`, checks it against the release's `SHA256SUMS`, test-starts it, and uses it the next time Claude Desktop starts. A version that fails to start twice is set aside and the one before is used. `nas_connection_check` shows the running version and the last check. The setting **Keep this connector up to date** (on by default) turns this off. Only GitHub is contacted, with nothing about the office. Install the `.mcpb` once; from 0.2.0 on there's no need to reinstall for updates.
+- **New `nas_suite_check`:** in one call, every part of the suite (default `dental-office-suite`) with its state, image and tag, health as TrueNAS reports it, the last 20 lines that look like problems in the last 60 minutes (error, warn, failed, timeout, refused, crash, stack trace, HTTP 5xx), newest first, and a verdict: OK, restarting, crashed or errors in the last hour. `tdc-setup`, which runs once at start, counts as OK when it has finished. TrueNAS 25.10 doesn't report uptime or restart counts per container, so those are left empty.
+- **New `nas_backup_check`:** for a dataset (default: the one holding `dental-office-suite`), its periodic snapshot tasks, the newest snapshot and its age, and any replication task. Warns when there's no snapshot task, it's turned off or failed, there are no snapshots, or the newest is more than 26 hours old. Replication tasks are read with a fixed list of safe fields, because TrueNAS includes the SSH credential in them.
+- **`nas_app_logs` is suite-friendly:** for an app with several containers and no service given, it lists the services and asks which one instead of silently using the first. New `grep` (case-insensitive, matched only on the already-hidden text) and `since_minutes` (by the log's own timestamps). Lines are cut at 500 characters.
+- **More hidden in logs and results:** anything after `?` in a URL; numbers after `patient=`, `pat=`, `PatNum`, `apt=` and `AptNum`, and in `/patients/<n>`-style paths; email addresses; phone numbers.
+- **Restart is clearer:** TrueNAS 25.10 has no way to restart a single container (checked in the 25.10.8 source), so there's no `nas_app_restart_service`. `nas_app_restart`, `nas_app_stop` and `nas_app_update_image` now say they act on every part of the suite, so everyone loses it for a few seconds to a minute.
+- **Setup guide:** the `claude` user needs `READONLY_ADMIN`, which includes `APPS_READ`, the role TrueNAS requires for app logs. Steps are in order, Windows first, with Dental Office Suite examples.
+- **License changed to "All rights reserved" changed to "All rights reserved"** (Ryan, 2026-12-01). From the next release on, the code may be read but not copied, changed, sold or used without written permission. Earlier releases keep the MIT license they were published with.
 
 ## 0.1.0 — 2026-11-29
 

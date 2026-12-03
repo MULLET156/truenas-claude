@@ -16,8 +16,10 @@ Open the TrueNAS page (`https://192.168.1.200`) and sign in as your admin user.
 2. Go to **Credentials → Groups → Privileges → Add**.
    - **Name:** `Claude read-only`.
    - **Local Groups:** `claude`.
-   - **Roles:** `READONLY_ADMIN`.
+   - **Roles:** `READONLY_ADMIN` (shown as "Read-only Administrator" on some screens).
    - Leave **Web Shell Access** off and click **Save**.
+
+**Why this role:** `READONLY_ADMIN` includes every TrueNAS "read" role. That includes `APPS_READ`, the role TrueNAS needs before it gives out an app's logs (checked in the TrueNAS 25.10 source), plus the alerts, pools, datasets, snapshots, snapshot tasks and replication roles the backup check reads. If you'd rather give less, the smallest role that makes app logs and `nas_suite_check` work is `APPS_READ` on its own. The other read tools then answer "the role doesn't allow it".
 
 That's all Claude needs to read. Later, if you want it to make changes, edit the same privilege and add only the roles those changes need:
 
@@ -40,10 +42,12 @@ Also turn on **Allow changes** in the extension settings (step 4).
 
 Never paste the key into a chat with Claude. It goes only into the extension's settings.
 
-## 3. Install the extension
+## 3. Install the extension in Claude Desktop (Windows)
 
-1. Download **`truenas.mcpb`** from the [latest release](https://github.com/MULLET156/truenas-claude/releases/latest).
+1. Download **`truenas.mcpb`** from the [latest release](https://github.com/MULLET156/truenas-claude/releases/latest). It lands in your **Downloads** folder.
 2. In Claude Desktop, go to **Settings → Extensions → Advanced settings → Install Extension…** and pick the file. (Double-clicking the file doesn't work on this PC.)
+
+You only install it once. Leave **Keep this connector up to date** on: the connector then downloads new versions from GitHub by itself, checks them, and switches to them the next time Claude Desktop starts.
 
 ## 4. Fill in the settings
 
@@ -70,8 +74,9 @@ If you ever replace or renew the NAS's certificate, the connector stops and says
 
 - "Is the NAS healthy? Any alerts?"
 - "How much space is left on TDCPOOL, and what's using it under APPS?"
-- "When was the last snapshot of TDCPOOL/APPS/opendental-gateway?"
-- "Is opendental-gateway running? Show its last 50 log lines."
+- "Is anything wrong with the Dental Office Suite?" (Claude runs `nas_suite_check` on `dental-office-suite`.)
+- "Show me the errors from tdc-dashboard in the last 30 minutes."
+- "Are the suite's backups OK? When was the last snapshot?"
 
 ## When something's wrong
 
@@ -85,4 +90,6 @@ If you ever replace or renew the NAS's certificate, the connector stops and says
 
 ## Updating the connector
 
-Claude tells you once when a newer version is out. Download the new `truenas.mcpb` and install it the same way (step 3). Your settings are normally kept.
+From 0.2.0 on, there's nothing to do. With **Keep this connector up to date** on, the connector checks GitHub when it starts and once a day. It downloads a newer version, checks it against the release's checksums, test-starts it, and uses it the next time Claude Desktop starts (quit and reopen Claude Desktop to switch sooner). If a new version doesn't start, it's set aside and the one before keeps working. Ask "run nas_connection_check" to see which version is running.
+
+With the setting off, Claude tells you once when a newer version is out. Then you download `truenas.mcpb` and install it the same way (step 3). Your settings are normally kept.

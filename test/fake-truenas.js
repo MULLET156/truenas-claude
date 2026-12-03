@@ -57,6 +57,72 @@ function baseApps() {
   ];
 }
 
+/** Python-style log timestamp, as TrueNAS sends it: "2026-12-02 16:52:01.123456+00:00". */
+const pyTs = (ms) => new Date(ms).toISOString().replace("T", " ").replace(/\.(\d{3})Z$/, ".$1456+00:00");
+const MIN = 60000;
+
+/** A made-up Dental Office Suite: one app, one container per part, in assorted states. */
+function suiteApp() {
+  const c = (svc, state, image, id) => ({ id: id.repeat(64).slice(0, 64), service_name: svc, image, port_config: [], state, volume_mounts: [] });
+  const containers = [
+    c("tdc-setup", "exited", "ghcr.io/mullet156/tdc-dental-dashboard:latest", "1"),
+    c("tdc-gateway", "running", "ghcr.io/mullet156/opendental-claude:latest", "2"),
+    c("tdc-dashboard", "running", "ghcr.io/mullet156/tdc-dental-dashboard:latest", "3"),
+    c("tdc-daysheet", "crashed", "ghcr.io/mullet156/tdc-dental-daysheet:1.4.2", "4"),
+    c("tdc-voice", "starting", "ghcr.io/mullet156/tdc-voice-charting:latest", "5"),
+    c("tdc-numbers", "running", "ghcr.io/mullet156/tdc-practice-numbers:latest", "6"),
+    c("tdc-finder", "running", "ghcr.io/mullet156/tdc-treatment-finder:latest", "7"),
+    c("tdc-insurance", "running", "ghcr.io/mullet156/tdc-insurance@sha256:" + "ab".repeat(32), "8"),
+  ];
+  return {
+    name: "dental-office-suite",
+    id: "dental-office-suite",
+    state: "RUNNING",
+    upgrade_available: false,
+    latest_version: "1.0.0",
+    image_updates_available: false,
+    custom_app: true,
+    migrated: false,
+    human_version: "1.0.0",
+    version: "1.0.0",
+    metadata: {},
+    notes: null,
+    portals: {},
+    active_workloads: {
+      containers: containers.length,
+      used_ports: [],
+      used_host_ips: [],
+      container_details: containers,
+      volumes: [{ source: "/var/lib/docker/volumes/dental-office-suite_tdc-data/_data", destination: "/data", mode: "rw", type: "volume" }],
+      images: [...new Set(containers.map((x) => x.image))],
+      networks: [],
+    },
+  };
+}
+
+/** Made-up log lines per suite container, timed relative to now. */
+function suiteLogs(nowMs) {
+  const L = (minAgo, text) => ({ timestamp: pyTs(nowMs - minAgo * MIN), data: text + "\n" });
+  return {
+    ["1".repeat(64)]: [L(600, "setup: folders ready, owner 568"), L(600, "setup: done")],
+    ["2".repeat(64)]: [L(300, "ERROR old problem from 5 hours ago"), L(30, "gateway listening on http://127.0.0.1:8787"), L(5, "GET /health 200 2ms")],
+    ["3".repeat(64)]: [
+      L(50, "dashboard listening on :3443"),
+      L(40, "GET /daysheet?date=2026-12-02&patient=1432 200 12ms"),
+      L(30, "error: fetch http://127.0.0.1:8787/v1/patients/1432 failed: ECONNREFUSED"),
+      L(20, "WARN slow request /reports took 4200 ms"),
+      L(10, "POST /api/notes 502 31ms sent to jane.doe@example.com, call (541) 555-0134"),
+      L(9, "    at fetchGateway (/app/server/gateway.js:42:11)"),
+      L(2, "GET /dashboard 200 8ms PatNum=1432"),
+    ],
+    ["4".repeat(64)]: [L(15, "daysheet starting"), L(14, "Error: Cannot find module './db'"), L(14, "    at Module._resolveFilename (node:internal/modules/cjs/loader:1145:15)")],
+    ["5".repeat(64)]: [L(1, "voice starting, waiting for gateway")],
+    ["6".repeat(64)]: [L(45, "numbers listening on 127.0.0.1:3104"), L(3, "GET /numbers 200 5ms")],
+    ["7".repeat(64)]: [L(30, "finder listening"), L(25, "request timeout after 30000 ms talking to gateway")],
+    ["8".repeat(64)]: [L(20, "insurance listening"), L(1, "x".repeat(800))],
+  };
+}
+
 const p = (bytes) => ({ parsed: bytes, rawvalue: String(bytes), value: `${bytes}B`, source: "NONE" });
 const ds = (id, used) => ({ id, type: "FILESYSTEM", name: id, pool: id.split("/")[0], encrypted: false, encryption_root: null, key_loaded: false, locked: false, mountpoint: `/mnt/${id}`, used: p(used), available: p(5e12), usedbysnapshots: p(1000), quota: p(0), refquota: p(0), compressratio: { parsed: 1.5, rawvalue: "1.50", value: "1.50x", source: "NONE" } });
 const snap = (dataset, name, txg, creation) => ({ id: `${dataset}@${name}`, name: `${dataset}@${name}`, snapshot_name: name, dataset, pool: dataset.split("/")[0], type: "SNAPSHOT", createtxg: String(txg), properties: { creation: { parsed: creation, rawvalue: String(creation), value: "date", source: "NONE" }, used: { parsed: 4096, rawvalue: "4096", value: "4K", source: "NONE" } } });
@@ -76,16 +142,32 @@ function filterRows(rows, filters = []) {
 
 async function startFakeTrueNAS(opts = {}) {
   const cert = selfSigned("truenas.local");
+  const nowMs = opts.nowMs ?? Date.now();
   const state = {
     calls: [], // { method, params, authed }
     connections: 0,
     upgrades: 0,
     loginExists: opts.loginEx !== false,
     deny: new Set(opts.deny || []),
-    apps: baseApps(),
-    datasets: [ds("TDCPOOL", 2e12), ds("TDCPOOL/APPS", 1e9), ds("TDCPOOL/APPS/opendental-gateway", 5e6), ds("TDCPOOL/APPSX", 1)],
-    snapshots: [snap("TDCPOOL/APPS", "auto-1", 100, 1764300000), snap("TDCPOOL/APPS/opendental-gateway", "auto-2", 205, 1764400000), snap("TDCPOOL/APPS", "auto-3", 300, 1764500000)],
+    apps: [...baseApps(), ...(opts.noSuite ? [] : [suiteApp()])],
+    datasets: [ds("TDCPOOL", 2e12), ds("TDCPOOL/APPS", 1e9), ds("TDCPOOL/APPS/opendental-gateway", 5e6), ds("TDCPOOL/APPSX", 1), ds("TDCPOOL/dental-office-suite", 3e9)],
+    snapshots: [
+      snap("TDCPOOL/APPS", "auto-1", 100, 1764300000),
+      snap("TDCPOOL/APPS/opendental-gateway", "auto-2", 205, 1764400000),
+      snap("TDCPOOL/APPS", "auto-3", 300, 1764500000),
+      snap("TDCPOOL/dental-office-suite", "auto-old", 400, Math.floor((nowMs - 50 * 3600000) / 1000)),
+      snap("TDCPOOL/dental-office-suite", "auto-new", 500, Math.floor((nowMs - (opts.suiteSnapshotHours ?? 3) * 3600000) / 1000)),
+    ],
+    snapshotTasks: opts.snapshotTasks ?? [
+      { id: 1, dataset: "TDCPOOL/dental-office-suite", recursive: true, lifetime_value: 30, lifetime_unit: "DAY", enabled: true, exclude: [], naming_schema: "auto-%Y-%m-%d_%H-%M", allow_empty: true, schedule: { minute: "0", hour: "0", dom: "*", month: "*", dow: "*", begin: "00:00", end: "23:59" }, vmware_sync: false, state: { state: "FINISHED", datetime: { $date: nowMs - 3 * 3600000 } } },
+      { id: 2, dataset: "TDCPOOL/APPS", recursive: false, lifetime_value: 2, lifetime_unit: "WEEK", enabled: true, exclude: [], naming_schema: "auto-%Y-%m-%d_%H-%M", allow_empty: true, schedule: { minute: "0", hour: "*", dom: "*", month: "*", dow: "*" }, vmware_sync: false, state: { state: "FINISHED" } },
+    ],
+    replications: opts.replications ?? [
+      { id: 1, name: "suite to backup box", direction: "PUSH", transport: "SSH", ssh_credentials: { id: 3, name: "backup box", type: "SSH_CREDENTIALS", attributes: { host: "10.0.0.9", private_key: 2, remote_host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLEEXAMPLEEXAMPLE" } }, source_datasets: ["TDCPOOL/dental-office-suite"], target_dataset: "backup/suite", recursive: true, enabled: true, auto: true, state: { state: "FINISHED", datetime: { $date: nowMs - 2 * 3600000 } } },
+    ],
+    containerLogs: suiteLogs(nowMs),
     jobs: new Map(),
+    subscriptions: [],
     nextJob: 1,
     logLines: opts.logLines || ["starting gateway v0.17.0", "listening on http://127.0.0.1:8787", `OD_CUSTOMER_KEY=${"Zq8".repeat(12)}`, `Authorization: Bearer ${"tok".repeat(10)}`],
     failJob: opts.failJob || null,
@@ -188,12 +270,20 @@ async function startFakeTrueNAS(opts = {}) {
     },
     "core.subscribe": ([event], sess) => {
       const ident = `sub-${state.nextJob++}`;
+      const arg = JSON.parse(event.slice(event.indexOf(":") + 1));
+      state.subscriptions.push(arg);
+      let lines = state.containerLogs[arg.container_id] || state.logLines.map((l) => ({ data: l + "\n", timestamp: "2026-11-29 03:00:00+00:00" }));
+      if (arg.tail_lines) lines = lines.slice(-arg.tail_lines);
       setTimeout(() => {
-        for (const line of state.logLines) {
-          sess.send({ jsonrpc: "2.0", method: "collection_update", params: { msg: "added", collection: event, fields: { data: line + "\n", timestamp: "2026-11-29 03:00:00+00:00" } } });
-        }
+        for (const fields of lines) sess.send({ jsonrpc: "2.0", method: "collection_update", params: { msg: "added", collection: event, fields } });
       }, 20);
       return { result: ident };
+    },
+    "pool.snapshottask.query": () => ({ result: state.snapshotTasks }),
+    "replication.query": ([filters = [], options = {}]) => {
+      let rows = filterRows(state.replications, filters).map((r) => JSON.parse(JSON.stringify(r)));
+      if (options.select) rows = rows.map((r) => Object.fromEntries(options.select.filter((k) => k in r).map((k) => [k, r[k]])));
+      return { result: rows };
     },
     "core.unsubscribe": () => ({ result: null }),
   };
@@ -251,6 +341,7 @@ async function startFakeTrueNAS(opts = {}) {
     port,
     host: "127.0.0.1",
     fingerprint: cert.fingerprint,
+    nowMs,
     apiKey: API_KEY,
     user: USER,
     state,

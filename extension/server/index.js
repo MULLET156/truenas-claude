@@ -2,58 +2,54 @@
 "use strict";
 /**
  * TrueNAS connector for Claude (desktop extension entry point).
- * Claude Desktop starts this with its built-in Node and passes the settings from the
- * extension's form as environment variables. The API key comes from Windows secure
- * storage through Claude Desktop and is never written anywhere by this program.
+ * Claude desktop starts this with its built-in Node runtime and passes the settings
+ * from the extension's form as environment variables.
+ *
+ * This launcher picks which copy of the connector to run: the one inside the extension,
+ * or a newer one the connector downloaded and checked itself (self-update.js). Setting
+ * "Keep this connector up to date" (NAS_AUTO_UPDATE) turns that off.
  */
 
-// In the packed extension, core/ sits next to this file; in the repo it's two levels up.
-function load(mod) {
+const path = require("node:path");
+const { version: installedVersion } = require("../manifest.json");
+
+const log = (...a) => console.error("[truenas]", ...a);
+const v = (process.env.NAS_AUTO_UPDATE || "").trim().toLowerCase();
+const autoUpdate = !(v === "false" || v === "off" || v === "0");
+
+if (!autoUpdate) {
+  require("./main.js").run({ version: installedVersion });
+} else {
+  let updater = null;
+  let pick = { dir: __dirname, version: installedVersion };
   try {
-    return require(`./core/${mod}`);
+    const { createSelfUpdater } = require("./self-update.js");
+    updater = createSelfUpdater({
+      installedVersion,
+      bakedDir: __dirname,
+      api: process.env.NAS_UPDATE_API || undefined,
+      log,
+    });
+    pick = updater.choose();
   } catch (e) {
-    if (e.code !== "MODULE_NOT_FOUND") throw e;
-    return require(`../../core/${mod}`);
+    log(`self-update unavailable: ${e.message}`);
+    updater = null;
   }
+
+  let main;
+  try {
+    main = require(path.join(pick.dir, "main.js"));
+  } catch (e) {
+    if (!updater || pick.dir === __dirname) throw e;
+    pick = updater.failed(pick.version, e.message);
+    main = require(path.join(pick.dir, "main.js"));
+  }
+  try {
+    main.run({ version: pick.version, selfUpdate: updater });
+  } catch (e) {
+    if (!updater || pick.dir === __dirname) throw e;
+    pick = updater.failed(pick.version, e.message);
+    require(path.join(pick.dir, "main.js")).run({ version: pick.version, selfUpdate: updater });
+  }
+  if (updater) updater.start();
 }
-const { createClient } = load("truenas");
-const { buildTools } = load("tools");
-const { createMcpHandler, serveStdio } = load("mcp-stdio");
-const { createUpdateChecker, withUpdateNotice } = load("update-check");
-const { redactText } = load("redact");
-const { version } = require("../manifest.json");
-
-const log = (...a) => console.error("[truenas]", ...a.map((x) => redactText(String(x))));
-
-// Unfilled optional settings can arrive as a literal "${user_config.x}".
-function setting(name, fallback = "") {
-  const v = (process.env[name] || "").trim();
-  return !v || v.startsWith("${") ? fallback : v;
-}
-const on = (name, def) => setting(name, def ? "true" : "false").toLowerCase() === "true";
-
-const allowChanges = on("NAS_ALLOW_CHANGES", false);
-const nas = createClient({
-  host: setting("NAS_ADDRESS", "192.168.1.200"),
-  apiKey: setting("NAS_API_KEY"),
-  username: setting("NAS_USERNAME"),
-  fingerprint: setting("NAS_CERT_FINGERPRINT"),
-  allowChanges,
-  log,
-});
-
-const updates = createUpdateChecker({ version, repo: "MULLET156/truenas-claude", enabled: on("NAS_CHECK_UPDATES", true), log });
-const tools = withUpdateNotice(buildTools(nas, { allowChanges }), updates);
-updates.start();
-
-const handler = createMcpHandler({
-  name: "truenas",
-  version,
-  tools,
-  log,
-  instructions:
-    "The office TrueNAS box (Toledo Dental Care). Read-only unless 'Allow changes' is on. Before any CHANGE tool, say exactly what will change (app, dataset or snapshot name) and wait for the user's yes. Restarting, stopping or updating an app takes it down briefly: the opendental-gateway app serves the office apps, so avoid clinic hours (Mon–Wed 8–5, Thu 8–2) unless the user says it's fine. Before nas_app_install_yaml, show the complete YAML. Never ask for, repeat or invent API keys, passwords or tokens; never put them in YAML. This connector can't read files on the NAS and never shows patient data.",
-});
-
-serveStdio(handler, { log });
-log(`started v${version}; NAS ${nas.host}:${nas.port}; changes ${allowChanges ? "allowed" : "off"}; fingerprint ${nas.hasPin ? "set" : "NOT set"}; key ${nas.hasKey ? "set" : "NOT set"}`);
