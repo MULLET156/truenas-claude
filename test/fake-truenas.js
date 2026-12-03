@@ -203,6 +203,12 @@ async function startFakeTrueNAS(opts = {}) {
       { id: 1, name: "suite to backup box", direction: "PUSH", transport: "SSH", ssh_credentials: { id: 3, name: "backup box", type: "SSH_CREDENTIALS", attributes: { host: "10.0.0.9", private_key: 2, remote_host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLEEXAMPLEEXAMPLE" } }, source_datasets: ["TDCPOOL/dental-office-suite"], target_dataset: "backup/suite", recursive: true, enabled: true, auto: true, state: { state: "FINISHED", datetime: { $date: nowMs - 2 * 3600000 } } },
     ],
     containerLogs: suiteLogs(nowMs),
+    // Made-up keychain: an SSH connection (whose attributes must never leave the NAS) and a key pair.
+    keychain: [
+      { id: 3, name: "home-nas", type: "SSH_CREDENTIALS", attributes: { host: "100.64.0.9", port: 22, username: "replicator", private_key: 2, remote_host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKEFAKEFAKEFAKE", connect_timeout: 10 } },
+      { id: 2, name: "home-nas key", type: "SSH_KEY_PAIR", attributes: { private_key: "-----BEGIN OPENSSH PRIVATE KEY-----\nFAKEFAKE\n-----END OPENSSH PRIVATE KEY-----", public_key: "ssh-ed25519 AAAAFAKE" } },
+    ],
+    replicationRunResult: opts.replicationRunResult || "SUCCESS",
     jobs: new Map(),
     subscriptions: [],
     nextJob: 1,
@@ -320,7 +326,8 @@ async function startFakeTrueNAS(opts = {}) {
       if (j.state === "RUNNING" && j.polls >= 2) {
         if (state.failJob === j.method) {
           j.state = "FAILED";
-          j.error = "[EFAULT] pull failed";
+          j.error = j.failError || "[EFAULT] pull failed";
+          if (j.onFail) j.onFail();
         } else {
           j.effect();
           j.state = "SUCCESS";
@@ -356,8 +363,41 @@ async function startFakeTrueNAS(opts = {}) {
       Object.assign(task, rest);
       return { result: task };
     },
+    "keychaincredential.query": ([filters = [], options = {}]) => {
+      let rows = filterRows(state.keychain, filters).map((r) => JSON.parse(JSON.stringify(r)));
+      if (options.select) rows = rows.map((r) => Object.fromEntries(options.select.filter((k) => k in r).map((k) => [k, r[k]])));
+      return { result: rows };
+    },
+    "replication.create": ([data]) => {
+      if (data.direction !== "PUSH" || data.transport !== "SSH") return { error: callError("EINVAL", "fake: push over SSH only") };
+      const cred = state.keychain.find((k) => k.id === data.ssh_credentials && k.type === "SSH_CREDENTIALS");
+      if (!cred) return { error: callError("EINVAL", "ssh_credentials: not found") };
+      const tasks = (data.periodic_snapshot_tasks || []).map((id) => state.snapshotTasks.find((t) => t.id === id));
+      if (tasks.some((t) => !t)) return { error: callError("EINVAL", "periodic snapshot task not found") };
+      const r = { id: Math.max(0, ...state.replications.map((x) => x.id)) + 1, ...data, ssh_credentials: cred, periodic_snapshot_tasks: tasks, state: { state: "PENDING" }, job: null };
+      state.replications.push(r);
+      return { result: r };
+    },
+    "replication.run": ([id]) => {
+      const r = state.replications.find((x) => x.id === id);
+      if (!r) return { error: callError("ENOENT", `replication ${id} not found`, 2) };
+      const jobId = state.nextJob++;
+      const ok = state.replicationRunResult === "SUCCESS";
+      state.jobs.set(jobId, {
+        id: jobId,
+        method: "replication.run",
+        state: "RUNNING",
+        polls: 0,
+        effect: () => (r.state = { state: "FINISHED", datetime: { $date: nowMs }, last_snapshot: "TDCPOOL/APPS@auto-new" }),
+        onFail: () => (r.state = { state: "ERROR", datetime: { $date: nowMs }, error: "fake: connection refused by home-nas" }),
+        failError: "[EFAULT] fake: connection refused by home-nas",
+      });
+      if (!ok) state.failJob = "replication.run";
+      return { result: jobId };
+    },
     "replication.query": ([filters = [], options = {}]) => {
       let rows = filterRows(state.replications, filters).map((r) => JSON.parse(JSON.stringify(r)));
+      // Like TrueNAS: periodic_snapshot_tasks come back as full task entries.
       if (options.select) rows = rows.map((r) => Object.fromEntries(options.select.filter((k) => k in r).map((k) => [k, r[k]])));
       return { result: rows };
     },

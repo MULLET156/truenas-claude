@@ -96,5 +96,7 @@ test("connection errors are explained in plain words", () => {
   assert.match(explainConnectError({ code: "ERR_SSL_WRONG_VERSION_NUMBER" }, "home.example.org", 80), /without encryption.*port 80 is plain http/);
   assert.match(explainConnectError({ code: "ECONNREFUSED" }, "h", 443), /Nothing at h is listening on port 443/);
   assert.match(explainConnectError({ code: "ENOTFOUND" }, "h", 443), /couldn't be looked up/);
-  assert.match(explainConnectError({ message: "No answer from h:443 within 8 s." }, "h", 443), /VPN or Tailscale/);
+  assert.match(explainConnectError({ message: "No answer from h:443 within 8 s." }, "h", 443), /private network such as Tailscale or WireGuard, never by opening its web\/API port to the internet/);
+  assert.match(explainConnectError({ code: "ERR_SSL_WRONG_VERSION_NUMBER" }, "mullet156.duckdns.org", 80), /port 80 is plain http.*Tailscale or WireGuard/);
+  assert.ok(!/Tailscale/.test(explainConnectError({ code: "ERR_SSL_WRONG_VERSION_NUMBER" }, "192.168.1.200", 80)), "no VPN advice for a box on the local network");
 });

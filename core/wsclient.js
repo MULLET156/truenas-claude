@@ -105,18 +105,20 @@ function certWarnings(info, { now = Date.now(), expectedName = "" } = {}) {
 
 const isIp = (h) => /^[\d.]+$/.test(h) || h.includes(":");
 
+const PRIVATE_NETWORK = " A TrueNAS at another place should be reached over a private network such as Tailscale or WireGuard, never by opening its web/API port to the internet.";
+
 /** A connection error in plain words. */
 function explainConnectError(e, host, port) {
   const code = (e && e.code) || "";
   const msg = String((e && e.message) || "");
   if (/WRONG_VERSION_NUMBER|wrong version number|EPROTO|packet length too long|unknown protocol/i.test(code + " " + msg)) {
-    return `${host}:${port} answered without encryption (plain web, http), so it isn't TrueNAS's secure API. TrueNAS's API uses https, normally port 443: leave the port off the address${port === 80 ? " (port 80 is plain http)" : ""}.`;
+    return `${host}:${port} answered without encryption (plain web, http), so it isn't TrueNAS's secure API. TrueNAS's API uses https, normally port 443: leave the port off the address${port === 80 ? " (port 80 is plain http)" : ""}.${/^[\d.]+$/.test(host) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.)/.test(host) ? "" : PRIVATE_NETWORK}`;
   }
   if (code === "ECONNREFUSED") return `Nothing at ${host} is listening on port ${port}. Is that the right address and port, and is the NAS on?`;
   if (code === "ENOTFOUND" || code === "EAI_AGAIN") return `The name ${host} couldn't be looked up. Check the address for typos.`;
-  if (code === "EHOSTUNREACH" || code === "ENETUNREACH") return `${host} can't be reached from this PC's network. If it's at another place, this PC needs a VPN (or Tailscale) to that network.`;
+  if (code === "EHOSTUNREACH" || code === "ENETUNREACH") return `${host} can't be reached from this PC's network.${PRIVATE_NETWORK}`;
   if (code === "ECONNRESET") return `${host}:${port} closed the connection straight away; it may not be a TrueNAS, or something in between blocks it.`;
-  if (/No answer/.test(msg) || code === "ETIMEDOUT") return `No answer from ${host}:${port}. The NAS may be off, or not reachable from this network (another place needs a VPN or Tailscale).`;
+  if (/No answer/.test(msg) || code === "ETIMEDOUT") return `No answer from ${host}:${port}. The NAS may be off, or not reachable from this network.${PRIVATE_NETWORK}`;
   return `Couldn't reach ${host}:${port} (${code || msg}).`;
 }
 

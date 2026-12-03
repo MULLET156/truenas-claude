@@ -12,7 +12,7 @@
  */
 
 const { connectWebSocket, normalizeFingerprint, PinError, explainConnectError } = require("./wsclient");
-const { classify, REPLICATION_SAFE_FIELDS, ROLE_FOR } = require("./allowlist");
+const { classify, REPLICATION_SAFE_FIELDS, KEYCHAIN_SAFE_FIELDS, ROLE_FOR } = require("./allowlist");
 
 class NasError extends Error {
   constructor(message, extra = {}) {
@@ -199,6 +199,15 @@ function createClient({
       const sel = params[1] && params[1].select;
       if (!Array.isArray(sel) || !sel.length || sel.some((f) => !REPLICATION_SAFE_FIELDS.includes(f))) {
         throw new NasError("replication.query is only allowed with a select of safe fields (its rows hold the SSH credential).", { code: "NOT_ALLOWED" });
+      }
+    }
+    if (method === "keychaincredential.query") {
+      const filters = Array.isArray(params[0]) ? params[0] : [];
+      const sel = params[1] && params[1].select;
+      const sshOnly = filters.some((f) => Array.isArray(f) && f[0] === "type" && f[1] === "=" && f[2] === "SSH_CREDENTIALS");
+      const okFilters = filters.every((f) => Array.isArray(f) && ((f[0] === "type" && f[1] === "=" && f[2] === "SSH_CREDENTIALS") || (["name", "id"].includes(f[0]) && f[1] === "=")));
+      if (!sshOnly || !okFilters || !Array.isArray(sel) || !sel.length || sel.some((f) => !KEYCHAIN_SAFE_FIELDS.includes(f)) || (params[1] && params[1].extra)) {
+        throw new NasError("keychaincredential.query is only allowed for SSH connections, and only their id and name.", { code: "NOT_ALLOWED" });
       }
     }
     if (method === "core.subscribe" && !/^app\.container_log_follow:/.test(String(params[0] || ""))) {

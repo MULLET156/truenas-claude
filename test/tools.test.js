@@ -16,7 +16,7 @@ async function setup(t, { allowChanges = false, fake = {}, client = {}, now: rea
   return { nas, c, tools, run: (name, args) => tools[name].run(args) };
 }
 
-const CHANGE_TOOLS = ["nas_app_restart", "nas_app_stop", "nas_app_start", "nas_app_update_image", "nas_app_install_yaml", "nas_dataset_create", "nas_snapshot_create", "nas_snapshot_task_create", "nas_snapshot_task_update"];
+const CHANGE_TOOLS = ["nas_app_restart", "nas_app_stop", "nas_app_start", "nas_app_update_image", "nas_app_install_yaml", "nas_dataset_create", "nas_snapshot_create", "nas_snapshot_task_create", "nas_snapshot_task_update", "nas_replication_task_create", "nas_replication_run"];
 
 test("every tool has a nas_ name, a description and annotations; changes are marked", async (t) => {
   const { tools } = await setup(t);
@@ -154,7 +154,7 @@ test("nas_query: allowed lookups work, secrets and forbidden methods don't", asy
 
 test("every change tool refuses while Allow changes is off, and nothing reaches the NAS", async (t) => {
   const { nas, run } = await setup(t);
-  const args = { app_name: "opendental-gateway", yaml: "services:\n  a:\n    image: nginx\n", approved_by_user: true, parent: "TDCPOOL/APPS", name: "x", dataset: "TDCPOOL/APPS", id: 1, enabled: false };
+  const args = { app_name: "opendental-gateway", yaml: "services:\n  a:\n    image: nginx\n", approved_by_user: true, parent: "TDCPOOL/APPS", name: "x", dataset: "TDCPOOL/APPS", id: 1, enabled: false, source_datasets: ["TDCPOOL/APPS"], target_dataset: "BACKUP/tdc", ssh_connection: "home-nas" };
   for (const name of CHANGE_TOOLS) await assert.rejects(run(name, args), /Changes are off/, name);
   assert.equal(nas.state.calls.length, 0);
 });
@@ -466,4 +466,109 @@ test("snapshot task update: on/off and keep; existing snapshots keep their remov
   assert.match(keep.note, /keep their old removal date/);
   await assert.rejects(run("nas_snapshot_task_update", { id: 99, enabled: true }), /no snapshot task 99/);
   await assert.rejects(run("nas_snapshot_task_update", { id: 1 }), /Say what to change/);
+});
+
+// ------------------------------------------------------------------ 0.5.0: replication
+
+const SECRET_BITS = ["100.64.0.9", "replicator", "ssh-ed25519", "PRIVATE KEY", "remote_host_key", "attributes", "ssh_credentials"];
+function noSecrets(obj, where) {
+  const s = JSON.stringify(obj);
+  for (const bit of SECRET_BITS) assert.ok(!s.includes(bit), `${where}: ${bit} must never appear`);
+}
+
+test("replication create: push over the named SSH connection, after the covering snapshot task, source encryption kept", async (t) => {
+  const { nas, run } = await setup(t, { allowChanges: true, fake: { replications: [] } });
+  const r = await run("nas_replication_task_create", { name: "office to home: APPS", source_datasets: ["TDCPOOL/APPS"], recursive: true, target_dataset: "BACKUP/tdc", ssh_connection: "home-nas" });
+  assert.equal(r.done, true);
+  assert.equal(r.task.name, "office to home: APPS");
+  assert.equal(r.task.ssh_connection, "home-nas");
+  assert.deepEqual(r.task.from, ["TDCPOOL/APPS"]);
+  assert.equal(r.task.to, "BACKUP/tdc");
+  assert.equal(r.task.runs, "right after snapshot task 2");
+  assert.equal(r.task.keeps, "the same snapshots as the source");
+  assert.equal(r.task.new_encryption_on_target, false);
+  assert.equal(r.task.send_properties, true);
+  assert.match(r.note, /stays encrypted with the source's key/);
+  noSecrets(r, "create result");
+  const create = nas.state.calls.find((c) => c.method === "replication.create").params[0];
+  assert.equal(create.direction, "PUSH");
+  assert.equal(create.transport, "SSH");
+  assert.equal(create.ssh_credentials, 3);
+  assert.deepEqual(create.periodic_snapshot_tasks, [2]);
+  assert.equal(create.auto, true);
+  assert.equal(create.retention_policy, "SOURCE");
+  assert.equal(create.properties, true);
+  assert.equal(create.encryption, false);
+  assert.equal(create.allow_from_scratch, false);
+  assert.ok(!("encryption_key" in create) && !("encryption_key_location" in create), "no new keys");
+  // The SSH lookup asked only for id and name of SSH connections.
+  const look = nas.state.calls.find((c) => c.method === "keychaincredential.query");
+  assert.deepEqual(look.params, [[["type", "=", "SSH_CREDENTIALS"]], { select: ["id", "name"] }]);
+  // Every replication read asked only for safe fields.
+  for (const c of nas.state.calls.filter((x) => x.method === "replication.query")) assert.ok(!c.params[1].select.includes("ssh_credentials"));
+  // Same source and target again: refused.
+  await assert.rejects(run("nas_replication_task_create", { name: "again", source_datasets: ["TDCPOOL/APPS"], target_dataset: "BACKUP/tdc", ssh_connection: "home-nas" }), /already copies TDCPOOL\/APPS to BACKUP\/tdc/);
+  assert.equal(nas.state.calls.filter((c) => c.method === "replication.create").length, 1);
+});
+
+test("replication create: unknown SSH connection lists names only; no snapshot task; custom retention; only_at", async (t) => {
+  const { nas, run } = await setup(t, { allowChanges: true, fake: { replications: [] } });
+  await assert.rejects(run("nas_replication_task_create", { name: "x", source_datasets: ["TDCPOOL/APPS"], target_dataset: "B/t", ssh_connection: "nope" }), (e) => /no SSH connection named "nope".*SSH connections: home-nas\./.test(e.message) && !/key pair|100\.64/.test(e.message));
+  nas.state.snapshotTasks = [];
+  await assert.rejects(run("nas_replication_task_create", { name: "x", source_datasets: ["TDCPOOL/APPS"], target_dataset: "B/t", ssh_connection: "home-nas" }), /No snapshot task covers TDCPOOL\/APPS/);
+  nas.state.snapshotTasks = [{ id: 7, dataset: "TDCPOOL", recursive: true, enabled: true, lifetime_value: 2, lifetime_unit: "WEEK", schedule: { minute: "0", hour: "1", dom: "*", month: "*", dow: "*" }, naming_schema: "auto-%Y-%m-%d_%H-%M", state: { state: "FINISHED" } }];
+  const r = await run("nas_replication_task_create", { name: "monthly keep", source_datasets: ["TDCPOOL/APPS/dental-office-suite"], target_dataset: "B/suite", ssh_connection: "HOME-NAS", retention: "CUSTOM", keep_value: 1, keep_unit: "month", only_at: { frequency: "daily", time: "02:00" } });
+  assert.equal(r.task.runs, "right after snapshot task 7, only every day at 02:00");
+  assert.equal(r.task.keeps, "1 month(s)");
+  await assert.rejects(run("nas_replication_task_create", { name: "x", source_datasets: ["TDCPOOL/APPS"], target_dataset: "B/u", ssh_connection: "home-nas", retention: "CUSTOM" }), /needs keep_value and keep_unit/);
+  await assert.rejects(run("nas_replication_task_create", { name: "x", source_datasets: ["TDCPOOL/NOPE"], target_dataset: "B/u", ssh_connection: "home-nas" }), /no dataset TDCPOOL\/NOPE/);
+  await assert.rejects(run("nas_replication_task_create", { name: "x", source_datasets: ["TDCPOOL/APPS"], target_dataset: "B/u", ssh_connection: "home-nas", periodic_snapshot_task: 99 }), /no snapshot task 99/);
+});
+
+test("replication: a missing role names REPLICATION_TASK_WRITE", async (t) => {
+  const { run } = await setup(t, { allowChanges: true, fake: { deny: ["replication.create", "replication.run"] } });
+  await assert.rejects(run("nas_replication_task_create", { name: "x", source_datasets: ["TDCPOOL/APPS"], target_dataset: "B/t", ssh_connection: "home-nas" }), /needs the REPLICATION_TASK_WRITE role/);
+  await assert.rejects(run("nas_replication_run", { id: 1 }), /needs the REPLICATION_TASK_WRITE role/);
+});
+
+test("replication run: waits for the job and returns the result; a failure is reported", async (t) => {
+  const { nas, run } = await setup(t, { allowChanges: true, now: true });
+  const r = await run("nas_replication_run", { name: "suite to backup box" });
+  assert.equal(r.done, true);
+  assert.equal(r.result, "SUCCESS");
+  assert.equal(r.now.last_state, "FINISHED");
+  assert.equal(r.now.last_run_age_hours, 0);
+  assert.equal(r.now.last_snapshot_sent, "TDCPOOL/APPS@auto-new");
+  noSecrets(r, "run result");
+  await assert.rejects(run("nas_replication_run", { id: 42 }), /no replication task 42/);
+  await assert.rejects(run("nas_replication_run", {}), /id or its name/);
+  nas.state.replications[0].enabled = false;
+  await assert.rejects(run("nas_replication_run", { id: 1 }), /turned off/);
+});
+
+test("replication run: a failed copy says why", async (t) => {
+  const { run } = await setup(t, { allowChanges: true, now: true, fake: { replicationRunResult: "FAILED" } });
+  const r = await run("nas_replication_run", { id: 1 });
+  assert.equal(r.done, false);
+  assert.equal(r.result, "FAILED");
+  assert.match(r.error, /connection refused by home-nas/);
+  assert.equal(r.now.last_state, "ERROR");
+});
+
+test("nas_backup_check: replication last run, result and age; warnings for old, failed, off or never run", async (t) => {
+  const { nas, run } = await setup(t, { now: true });
+  const ok = await run("nas_backup_check");
+  assert.equal(ok.verdict, "OK");
+  assert.equal(ok.replication[0].last_state, "FINISHED");
+  assert.equal(ok.replication[0].last_run_age_hours, 2);
+  noSecrets(ok, "backup check");
+  const rep = nas.state.replications[0];
+  rep.state = { state: "FINISHED", datetime: { $date: nas.nowMs - 30 * 3600000 } };
+  assert.match((await run("nas_backup_check")).warnings.join(" "), /last copied 30 hours ago \(more than 26\)/);
+  rep.state = { state: "ERROR", datetime: { $date: nas.nowMs - 3600000 }, error: "permission denied on target" };
+  assert.match((await run("nas_backup_check")).warnings.join(" "), /last failed: permission denied on target/);
+  rep.state = {};
+  assert.match((await run("nas_backup_check")).warnings.join(" "), /hasn't run yet/);
+  rep.enabled = false;
+  assert.match((await run("nas_backup_check")).warnings.join(" "), /is turned off/);
 });
