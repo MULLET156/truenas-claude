@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2 — 2026-12-02
+
+- **The version is in the name.** Claude Desktop now lists the extension as "TrueNAS 0.2.2" (the build adds the number, so it always matches). That name shows the version installed from the `.mcpb` file. After the connector updates itself, `nas_connection_check` shows the version actually running (`connector.running`). The extension's id stays `truenas`, so settings and tool names are kept.
+- **`nas_connection_check` shows the Claude user's role again.** For API-key sign-ins TrueNAS 25.10 leaves the roles out of `auth.me` (it showed `roles: null`), so the connector now works them out from the privileges of the user's groups (e.g. "Read-Only Administrator" → `READONLY_ADMIN`).
+
 ## 0.2.1 — 2026-12-02
 
 - **Fix: signing in failed on the real TrueNAS** ("auth.login_ex: … Field required"). The connector wrapped the sign-in details one level too deep (`{login_data: {…}}` instead of `{…}`; JSON-RPC parameters are positional). The fake TrueNAS used in the tests now checks this the way TrueNAS 25.10 does. If `auth.login_ex` ever refuses the request again, the connector falls back to `auth.login_with_api_key` instead of stopping.

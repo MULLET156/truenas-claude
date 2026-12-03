@@ -205,7 +205,26 @@ async function startFakeTrueNAS(opts = {}) {
       sess.authed = key === API_KEY;
       return { result: sess.authed };
     },
-    "auth.me": () => ({ result: { pw_name: USER, privilege: { name: "claude", roles: ["READONLY_ADMIN", "APPS_WRITE"] }, attributes: {}, two_factor_config: { secret_configured: false, secret: "should-never-show" }, account_attributes: [] } }),
+    "auth.me": () => ({
+      result: {
+        pw_name: USER,
+        pw_uid: 3000,
+        pw_gid: 3000,
+        grouplist: [3000, 951],
+        ...(opts.meWithoutPrivilege ? {} : { privilege: { name: "claude", roles: ["READONLY_ADMIN", "APPS_WRITE"] } }),
+        attributes: {},
+        two_factor_config: { secret_configured: false, secret: "should-never-show" },
+        account_attributes: [],
+      },
+    }),
+    "privilege.query": ([filters = [], options = {}]) => {
+      let rows = [
+        { id: 1, name: "Local Administrator", local_groups: [{ gid: 544, name: "builtin_administrators" }], roles: ["FULL_ADMIN"], web_shell: true },
+        { id: 2, name: "Read-Only Administrator", local_groups: [{ gid: 951, name: "truenas_readonly_administrators" }], roles: ["READONLY_ADMIN"], web_shell: false },
+      ];
+      if (options.select) rows = rows.map((r) => Object.fromEntries(options.select.filter((k) => k in r).map((k) => [k, r[k]])));
+      return { result: rows };
+    },
     "system.info": () => ({ result: { version: "25.10.8", hostname: "truenas", physmem: 34359738368, model: "Test CPU", cores: 8, physical_cores: 4, loadavg: [0.1, 0.2, 0.3], uptime: "3 days", uptime_seconds: 259200, boottime: { $date: 1764200000000 }, timezone: "America/Los_Angeles", ecc_memory: true } }),
     "system.version": () => ({ result: "TrueNAS-25.10.8" }),
     "update.status": () => ({ result: { code: "NORMAL", status: { current_version: { train: "TrueNAS-SCALE-Goldeye", profile: "GENERAL", matches_profile: true, version: "25.10.8" }, new_version: null }, error: null, update_download_progress: null } }),

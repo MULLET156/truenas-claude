@@ -91,6 +91,8 @@ test("the .mcpb has the manifest, the server and every core file", () => {
   const body = data.subarray(off, off + csize);
   const inside = JSON.parse((method === 8 ? zlib.inflateRawSync(body) : body).toString("utf8"));
   assert.equal(inside.version, pkg.version);
+  assert.equal(inside.display_name, `TrueNAS ${pkg.version}`, "the name in Claude Desktop shows the version");
+  assert.equal(inside.name, "truenas", "the extension's id never changes (settings and tool names depend on it)");
 });
 
 test("the packed connector finds core/ next to main.js", () => {
