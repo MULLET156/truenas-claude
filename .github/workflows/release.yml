@@ -1,5 +1,6 @@
 name: Release
-# Builds dist/truenas.mcpb and SHA256SUMS and publishes them on GitHub.
+# Builds dist/truenas.mcpb, the self-update download (truenas-connector-<version>.tar.gz)
+# and SHA256SUMS, and publishes them on GitHub.
 #   From main (or a v* tag): a release named after the version in package.json.
 #   From any other branch, or with "test build" ticked: a pre-release named
 #   v<version>-test.<run number>, so a pull request can be tried before it's merged.
@@ -47,7 +48,7 @@ jobs:
           TAG: ${{ steps.tag.outputs.tag }}
           TEST: ${{ steps.tag.outputs.test }}
         run: |
-          FILES="dist/truenas.mcpb dist/SHA256SUMS"
+          FILES="dist/truenas.mcpb $(ls dist/truenas-connector-*.tar.gz) dist/SHA256SUMS"
           if [ "$TEST" = "true" ]; then
             printf 'Test build from branch `%s` (commit %s), for trying changes before they are merged. Not a regular release.\n' "$GITHUB_REF_NAME" "${GITHUB_SHA:0:7}" > notes.md
             gh release create "$TAG" $FILES --target "$GITHUB_SHA" --title "$TAG (test build)" --notes-file notes.md --prerelease --latest=false

@@ -69,3 +69,33 @@ test("ordinary log lines, paths, image names and ids are left alone", () => {
   ];
   for (const s of keep) assert.equal(redactText(s), s, s);
 });
+
+test("suite logs: query strings, patient numbers, emails and phone numbers are hidden", () => {
+  const cases = [
+    ["GET /patients/view?patient=1432&name=Jane%20Doe 200 12ms", "GET /patients/view?[hidden] 200 12ms"],
+    ["https://192.168.1.200:3443/daysheet?date=2026-12-02 200", "https://192.168.1.200:3443/daysheet?[hidden] 200"],
+    ["loaded PatNum 1432 and AptNum=998, pat=55 apt: 77", "loaded PatNum [hidden] and AptNum=[hidden], pat=[hidden] apt: [hidden]"],
+    ['{"PatNum":1432,"AptNum": 12}', '{"PatNum":[hidden],"AptNum": [hidden]}'],
+    ["patient=7 patient_id=8 PatNum#9", "patient=[hidden] patient_id=[hidden] PatNum#[hidden]"],
+    ["GET /api/patients/1432/notes 200", "GET /api/patients/[hidden]/notes 200"],
+    ["GET /v1/appointments/55 200", "GET /v1/appointments/[hidden] 200"],
+    ["sent to jane.doe@example.com ok", "sent to [hidden] ok"],
+    ["call (541) 555-0134 or 541-555-0134 or +1 541.555.0134", "call [hidden] or [hidden] or [hidden]"],
+    ["phone=5415550134 cell: 5415550135", "phone=[hidden] cell: [hidden]"],
+  ];
+  for (const [input, want] of cases) assert.equal(redactText(input), want, input);
+});
+
+test("suite logs: ordinary troubleshooting details survive", () => {
+  const keep = [
+    "2026-12-02T16:52:01.123Z listening on http://127.0.0.1:8787",
+    "192.168.1.200 10.0.0.12 v0.17.0 port 3443 took 1234 ms",
+    "at 2026-12-02 16:52:01.123456+00:00",
+    "error: connect ECONNREFUSED 127.0.0.1:8787",
+    "GET /health 200 2ms",
+    "POST /api/notes 502 31ms",
+    "    at fetchGateway (/app/server/gateway.js:42:11)",
+    "request timeout after 30000 ms",
+  ];
+  for (const s of keep) assert.equal(redactText(s), s, s);
+});

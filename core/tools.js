@@ -13,7 +13,42 @@ const crypto = require("node:crypto");
 const { NasError } = require("./truenas");
 const { probeFingerprint, normalizeFingerprint } = require("./wsclient");
 const { redact, redactText } = require("./redact");
-const { isGenericReadable, splitMethod } = require("./allowlist");
+const { isGenericReadable, splitMethod, REPLICATION_SAFE_FIELDS } = require("./allowlist");
+const { filterEvents, formatLine } = require("./logs");
+
+const SUITE_APP = "dental-office-suite";
+const LOG_STATES = ["RUNNING", "CRASHED", "DEPLOYING"];
+const SNAPSHOT_MAX_AGE_HOURS = 26;
+
+/** "ghcr.io/mullet156/tdc-dashboard:latest" -> { image: "ghcr.io/mullet156/tdc-dashboard", tag: "latest" } */
+function splitImage(ref) {
+  const r = String(ref || "");
+  const at = r.indexOf("@");
+  if (at >= 0) return { image: r.slice(0, at), tag: r.slice(at + 1) };
+  const slash = r.lastIndexOf("/");
+  const colon = r.lastIndexOf(":");
+  return colon > slash ? { image: r.slice(0, colon), tag: r.slice(colon + 1) } : { image: r, tag: "latest" };
+}
+
+/** TrueNAS folds Docker's health into the state (plugins/apps/ix_apps/query.py). */
+function healthOf(state) {
+  if (state === "running") return "healthy (or no health check)";
+  if (state === "starting") return "not healthy yet (starting, or failing its health check)";
+  return null;
+}
+
+// One-shot containers (they run at start and exit), e.g. tdc-setup.
+const ONE_SHOT = /(^|[-_])(setup|init|migrate|migrations?)($|[-_])/i;
+
+function containerVerdict(c, problemCount, window) {
+  const st = String(c.state || "").toLowerCase();
+  if (st === "crashed") return "crashed";
+  if (st === "exited") return ONE_SHOT.test(c.service_name || "") ? "OK (ran once at start and finished)" : "restarting (exited; Docker restarts it, or it was stopped)";
+  if (st === "created" || st === "starting") return problemCount ? `restarting (${st}, with errors in ${window})` : `OK (${st === "created" ? "just created" : "starting up"})`;
+  if (problemCount) return `errors in ${window}`;
+  return "OK";
+}
+
 
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const CHANGE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
@@ -38,6 +73,7 @@ function human(bytes) {
   return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
 }
 
+const toIso = (d) => (d && d.$date ? new Date(d.$date).toISOString() : typeof d === "string" || typeof d === "number" ? new Date(d).toISOString() : null);
 const prop = (p) => (p && typeof p === "object" ? p : null);
 const propBytes = (p) => {
   const x = prop(p);
@@ -105,6 +141,27 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
       throw new NasError(`There's no app named "${name}". Installed apps: ${(all || []).map((x) => x.name).join(", ") || "none"}.`, { code: "ENOENT" });
     }
     return a;
+  }
+
+  /** The dataset that holds an app's data: …/<app name> (as INSTALL.md makes it), else a /mnt bind folder. */
+  async function findAppDataset(appName) {
+    const rows = (await nas.call("pool.dataset.query", [[], { extra: { flat: true, retrieve_children: false, retrieve_user_props: false, properties: ["used"] } }])) || [];
+    const ids = rows.map((d) => d.id);
+    const named = ids.filter((id) => id.split("/").pop() === appName).sort((a, b) => a.length - b.length);
+    if (named.length) return { dataset: named[0], found_by: `dataset named ${appName}` };
+    const a = await getApp(appName);
+    const sources = a ? ((a.active_workloads || {}).volumes || []).map((v) => String(v.source || "")).filter((x) => x.startsWith("/mnt/")) : [];
+    for (const src of sources) {
+      const path = src.slice(5);
+      const best = ids.filter((id) => path === id || path.startsWith(id + "/")).sort((x, y) => y.length - x.length)[0];
+      if (best) return { dataset: best, found_by: `folder used by ${appName}` };
+    }
+    throw new NasError(`Couldn't find the dataset holding ${appName}. Give the dataset, e.g. TDCPOOL/${appName}.`, { code: "ENOENT" });
+  }
+
+  /** Raw log events of one container (oldest first). */
+  function readLog(appName, c, tail, { idleMs = 1500, maxMs = 12000 } = {}) {
+    return nas.collectEvents(`app.container_log_follow:${JSON.stringify({ app_name: appName, container_id: c.id, tail_lines: tail })}`, { idleMs, maxMs, max: tail });
   }
 
   /** Poll until the app reaches one of `want` states (or a final bad one). */
@@ -344,42 +401,218 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
       },
     },
     {
-      name: "nas_app_logs",
+      name: "nas_backup_check",
       description:
-        "The last lines of one app container's log (default 100, up to 500), with anything that looks like a key, token or password hidden. For an app with several containers, say which service; otherwise the first one is used.",
+        "Backups at a glance for one dataset (default: the one holding dental-office-suite): its periodic snapshot tasks (schedule, how long snapshots are kept, last result), the newest snapshot and its age, and any replication (copy elsewhere) task. Warns when there's no snapshot task or the newest snapshot is more than 26 hours old.",
       inputSchema: {
         type: "object",
         properties: {
-          app_name: { type: "string", description: "App name, e.g. opendental-gateway." },
-          service: { type: "string", description: "Container service name (from nas_apps) if the app has more than one." },
+          dataset: { type: "string", description: "e.g. TDCPOOL/dental-office-suite. Default: found from the app." },
+          app_name: { type: "string", description: "App whose dataset to check when no dataset is given (default dental-office-suite)." },
+        },
+        additionalProperties: false,
+      },
+      annotations: { title: "Backup check", ...READ },
+      run: async ({ dataset, app_name } = {}) => {
+        let ds = str(dataset, "dataset", { required: false }).replace(/^\/?mnt\//, "").replace(/\/+$/, "");
+        const appName = str(app_name, "app_name", { required: false, max: 60 }) || SUITE_APP;
+        need(!ds || DATASET_PATH.test(ds), "dataset must be a dataset name like TDCPOOL/dental-office-suite.");
+        let found_by = "given";
+        if (!ds) {
+          ({ dataset: ds, found_by } = await findAppDataset(appName));
+        } else if (!(await datasetExists(ds))) {
+          throw new NasError(`There's no dataset ${ds}.`, { code: "ENOENT" });
+        }
+        const warnings = [];
+
+        const tasks = ((await nas.call("pool.snapshottask.query")) || []).filter((t) => t.dataset === ds || (t.recursive && ds.startsWith(t.dataset + "/")));
+        const enabledTasks = tasks.filter((t) => t.enabled);
+        if (!enabledTasks.length) warnings.push(tasks.length ? "The snapshot task for this dataset is turned off." : "No periodic snapshot task covers this dataset, so no automatic snapshots are taken.");
+        for (const t of enabledTasks) {
+          const st = t.state && t.state.state;
+          if (st === "ERROR") warnings.push(`Snapshot task ${t.id} last failed: ${(t.state && t.state.error) || "no reason given"}.`);
+        }
+
+        let snaps;
+        try {
+          snaps = await nas.call("pool.snapshot.query", [[["dataset", "=", ds]], { extra: { properties: ["creation", "used"] } }]);
+        } catch (e) {
+          if (e.code !== "EINVAL") throw e;
+          snaps = await nas.call("pool.snapshot.query", [[["dataset", "=", ds]]]);
+        }
+        snaps = (snaps || []).filter((x) => x.dataset === ds);
+        const createdMs = (x) => {
+          const c = x.properties && x.properties.creation;
+          const raw = c ? Number(c.parsed && typeof c.parsed === "number" ? c.parsed : c.rawvalue) : NaN;
+          return Number.isFinite(raw) ? raw * 1000 : null;
+        };
+        snaps.sort((a, b) => (Number(b.createtxg) || 0) - (Number(a.createtxg) || 0));
+        const newest = snaps[0] || null;
+        let newestInfo = null;
+        if (!newest) warnings.push("This dataset has no snapshots at all.");
+        else {
+          const ms = createdMs(newest);
+          const ageH = ms === null ? null : Math.round(((now().getTime() - ms) / 3600000) * 10) / 10;
+          newestInfo = { snapshot: newest.name, created: ms === null ? null : new Date(ms).toISOString(), age_hours: ageH };
+          if (ageH !== null && ageH > SNAPSHOT_MAX_AGE_HOURS) warnings.push(`The newest snapshot is ${ageH} hours old (more than ${SNAPSHOT_MAX_AGE_HOURS}).`);
+        }
+
+        let replication = [];
+        try {
+          const reps = (await nas.call("replication.query", [[], { select: REPLICATION_SAFE_FIELDS }])) || [];
+          replication = reps
+            .filter((r) => (r.source_datasets || []).some((src) => src === ds || ((r.recursive || false) && ds.startsWith(src + "/"))))
+            .map((r) => ({
+              name: r.name,
+              enabled: r.enabled,
+              direction: r.direction,
+              transport: r.transport,
+              to: r.target_dataset,
+              automatic: r.auto,
+              last_state: r.state ? r.state.state || null : null,
+              last_run: r.state && r.state.datetime ? toIso(r.state.datetime) : null,
+              ...(r.state && r.state.error ? { last_error: r.state.error } : {}),
+            }));
+          for (const r of replication) if (r.last_state === "ERROR") warnings.push(`Replication "${r.name}" last failed.`);
+        } catch (e) {
+          replication = null;
+          warnings.push(`Couldn't read replication tasks (${e.message}).`);
+        }
+
+        return {
+          dataset: ds,
+          found_by,
+          verdict: warnings.length ? "needs a look" : "OK",
+          warnings,
+          snapshot_tasks: tasks.map((t) => ({
+            id: t.id,
+            dataset: t.dataset,
+            recursive: t.recursive,
+            enabled: t.enabled,
+            schedule: t.schedule ? `${t.schedule.minute} ${t.schedule.hour} ${t.schedule.dom} ${t.schedule.month} ${t.schedule.dow} (minute hour day month weekday)` : null,
+            keep_for: t.lifetime_value ? `${t.lifetime_value} ${String(t.lifetime_unit || "").toLowerCase()}` : null,
+            last_state: t.state ? t.state.state || null : null,
+            last_run: t.state && t.state.datetime ? toIso(t.state.datetime) : null,
+          })),
+          snapshots: snaps.length,
+          newest_snapshot: newestInfo,
+          replication,
+          ...(replication && !replication.length ? { note: "No replication task copies this dataset anywhere else (snapshots alone don't protect against losing the NAS)." } : {}),
+        };
+      },
+    },
+    {
+      name: "nas_app_logs",
+      description:
+        "The last lines of one container's log (default 100, up to 500), newest last, each cut at 500 characters, with keys, tokens, passwords, query strings, patient/appointment numbers, emails and phone numbers hidden. For an app with several containers (like dental-office-suite), give the service (e.g. tdc-dashboard); without one, this lists the services so you can ask the user which. Optional grep (case-insensitive text to keep, e.g. error or timeout) and since_minutes (only lines from the last N minutes).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          app_name: { type: "string", description: "App name, e.g. dental-office-suite." },
+          service: { type: "string", description: "Container service name (from nas_apps or nas_suite_check), e.g. tdc-dashboard. Needed when the app has more than one." },
           lines: { type: "integer", minimum: 1, maximum: 500, description: "How many lines from the end (default 100)." },
+          grep: { type: "string", description: "Keep only lines containing this text (any case), e.g. error, timeout, 502." },
+          since_minutes: { type: "integer", minimum: 1, maximum: 10080, description: "Only lines from the last N minutes (by the log's own timestamps)." },
         },
         required: ["app_name"],
         additionalProperties: false,
       },
       annotations: { title: "App logs", ...READ },
-      run: async ({ app_name, service, lines } = {}) => {
+      run: async ({ app_name, service, lines, grep, since_minutes } = {}) => {
         const name = str(app_name, "app_name", { max: 60 });
         const n = int(lines, "lines", { min: 1, max: 500, def: 100 });
         const svc = str(service, "service", { required: false, max: 100 });
+        const needle = str(grep, "grep", { required: false, max: 100 });
+        const since = int(since_minutes, "since_minutes", { min: 1, max: 10080, def: null });
         const a = await mustApp(name);
-        if (!["RUNNING", "CRASHED", "DEPLOYING"].includes(a.state)) throw new NasError(`${name} is ${a.state}; TrueNAS only gives logs for a running, deploying or crashed app.`, { code: "STATE" });
+        if (!LOG_STATES.includes(a.state)) throw new NasError(`${name} is ${a.state}; TrueNAS only gives logs for a running, deploying or crashed app.`, { code: "STATE" });
         const containers = (a.active_workloads && a.active_workloads.container_details) || [];
         need(containers.length, `${name} has no containers right now.`);
+        if (!svc && containers.length > 1) {
+          return {
+            app: name,
+            needs_service: true,
+            question: `${name} has ${containers.length} parts. Which one's log do you want?`,
+            services: containers.map((x) => ({ service: x.service_name, state: x.state })),
+          };
+        }
         const c = svc ? containers.find((x) => x.service_name === svc) : containers[0];
         need(c, `${name} has no service "${svc}". Services: ${containers.map((x) => x.service_name).join(", ")}.`);
-        const events = await nas.collectEvents(`app.container_log_follow:${JSON.stringify({ app_name: name, container_id: c.id, tail_lines: n })}`, { idleMs: 1500, maxMs: 12000, max: n });
-        const out = events.slice(-n).map((e) => {
-          const line = redactText(String(e.data || "").replace(/\s+$/, ""));
-          return e.timestamp ? `${e.timestamp}  ${line}` : line;
-        });
+        // With a filter, read further back so there's enough left after filtering.
+        const tail = needle || since ? Math.min(5000, Math.max(n * 20, 2000)) : n;
+        const events = await readLog(name, c, tail);
+        const kept = filterEvents(events, { grep: needle, sinceMs: since ? now().getTime() - since * 60000 : null }).slice(-n);
         return {
           app: name,
           service: c.service_name,
-          ...(containers.length > 1 && !svc ? { other_services: containers.slice(1).map((x) => x.service_name) } : {}),
-          lines: out.length,
-          log: out,
-          note: "Anything that looked like a key, token or password is shown as [hidden].",
+          ...(needle ? { grep: needle } : {}),
+          ...(since ? { since_minutes: since } : {}),
+          lines: kept.length,
+          log: kept.map(formatLine),
+          note: "Keys, tokens, passwords, query strings, patient and appointment numbers, emails and phone numbers are shown as [hidden]. Lines are cut at 500 characters.",
+        };
+      },
+    },
+    {
+      name: "nas_suite_check",
+      description:
+        "One-call health check of the Dental Office Suite (or another multi-container app): for every part (tdc-dashboard, tdc-gateway, tdc-daysheet, …) its state, image and tag, whether TrueNAS reports it healthy, the last lines that look like problems (error, warn, failed, timeout, refused, crash, stack trace, HTTP 5xx) newest first, and a one-line verdict: OK, restarting, crashed or errors in the last hour. Start here when something in the suite isn't working.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          app_name: { type: "string", description: "Default dental-office-suite." },
+          minutes: { type: "integer", minimum: 5, maximum: 1440, description: "How far back to look for problem lines (default 60)." },
+          problem_lines: { type: "integer", minimum: 1, maximum: 50, description: "Most problem lines per part (default 20)." },
+        },
+        additionalProperties: false,
+      },
+      annotations: { title: "Dental Office Suite check", ...READ },
+      run: async ({ app_name, minutes, problem_lines } = {}) => {
+        const name = str(app_name, "app_name", { required: false, max: 60 }) || SUITE_APP;
+        const mins = int(minutes, "minutes", { min: 5, max: 1440, def: 60 });
+        const maxLines = int(problem_lines, "problem_lines", { min: 1, max: 50, def: 20 });
+        const a = await mustApp(name);
+        const containers = (a.active_workloads && a.active_workloads.container_details) || [];
+        const sinceMs = now().getTime() - mins * 60000;
+        const window = mins === 60 ? "the last hour" : `the last ${mins} minutes`;
+        const logsOk = LOG_STATES.includes(a.state);
+        const parts = [];
+        for (const c of [...containers].sort((x, y) => String(x.service_name).localeCompare(String(y.service_name)))) {
+          let problems = [];
+          let logNote = null;
+          if (!logsOk) logNote = `no logs: the app is ${a.state}`;
+          else {
+            try {
+              problems = filterEvents(await readLog(name, c, 1000, { idleMs: 800, maxMs: 8000 }), { sinceMs, problemsOnly: true }).reverse();
+            } catch (e) {
+              logNote = `couldn't read its log: ${e.message}`;
+            }
+          }
+          const { image, tag } = splitImage(c.image);
+          const verdict = containerVerdict(c, problems.length, window);
+          parts.push({
+            service: c.service_name,
+            verdict,
+            state: c.state,
+            health: healthOf(c.state),
+            image,
+            tag,
+            up_for: null,
+            restart_count: null,
+            problems_in_window: problems.length,
+            problem_lines: problems.slice(0, maxLines).map(formatLine),
+            ...(logNote ? { log_note: logNote } : {}),
+          });
+        }
+        const bad = parts.filter((p) => !p.verdict.startsWith("OK"));
+        return {
+          app: name,
+          app_state: a.state,
+          summary: !parts.length ? `${name} has no containers (it's ${a.state}).` : bad.length ? `${bad.length} of ${parts.length} parts need a look: ${bad.map((p) => `${p.service} (${p.verdict})`).join(", ")}.` : `All ${parts.length} parts look OK.`,
+          image_updates_available: !!a.image_updates_available,
+          looked_back: window,
+          parts,
+          note: "TrueNAS 25.10 doesn't report how long each container has been up or how often it restarted (up_for and restart_count stay empty). 'starting' means running but not yet reported healthy. Problem lines have keys, query strings, patient numbers, emails and phone numbers hidden.",
         };
       },
     },
@@ -432,7 +665,7 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
     {
       name: "nas_app_restart",
       description:
-        "CHANGE (needs Allow changes): restart an app (TrueNAS redeploy: its containers are recreated with the same settings), then wait until it's RUNNING again. The app is down for a short time: tell the user first, avoid clinic hours, state the exact change and wait for a yes.",
+        "CHANGE (needs Allow changes): restart a whole app (TrueNAS redeploy: ALL its containers are recreated with the same settings), then wait until it's RUNNING again. TrueNAS 25.10 can't restart just one container: for dental-office-suite this restarts every part (Dashboard, gateway, Daysheet, Finder, Voice, Numbers, Insurance…), so everyone loses the suite for a few seconds to a minute. Tell the user that, avoid clinic hours, state the exact change and wait for a yes.",
       inputSchema: { type: "object", properties: { app_name: { type: "string" } }, required: ["app_name"], additionalProperties: false },
       annotations: { title: "Restart an app", ...CHANGE },
       run: async ({ app_name } = {}) => {
@@ -446,7 +679,7 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
     },
     {
       name: "nas_app_stop",
-      description: "CHANGE (needs Allow changes): stop an app and wait until it's STOPPED. Whatever the app does stops until it's started again: state the exact change and wait for a yes.",
+      description: "CHANGE (needs Allow changes): stop a whole app (every container; for dental-office-suite, every part of the suite) and wait until it's STOPPED. Whatever the app does stops until it's started again: state the exact change and wait for a yes.",
       inputSchema: { type: "object", properties: { app_name: { type: "string" } }, required: ["app_name"], additionalProperties: false },
       annotations: { title: "Stop an app", ...CHANGE },
       run: async ({ app_name } = {}) => {
@@ -477,7 +710,7 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
     {
       name: "nas_app_update_image",
       description:
-        "CHANGE (needs Allow changes): pull the newest version of an app's images (for example :latest) and redeploy it, then wait until it's RUNNING. Shows which images TrueNAS thinks are out of date first. The app is down briefly: avoid clinic hours, state the exact change and wait for a yes.",
+        "CHANGE (needs Allow changes): pull the newest version of an app's images (for example :latest) and redeploy it (all its containers restart), then wait until it's RUNNING. Shows which images TrueNAS thinks are out of date first. The app is down briefly: avoid clinic hours, state the exact change and wait for a yes.",
       inputSchema: {
         type: "object",
         properties: { app_name: { type: "string" }, even_if_current: { type: "boolean", description: "Pull even if TrueNAS reports no newer image (its check can lag)." } },
@@ -614,4 +847,4 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
   return tools.map((t) => ({ ...t, run: async (args) => redact(await t.run(args || {})) }));
 }
 
-module.exports = { buildTools, human, summarizeApp, normalizeFingerprint };
+module.exports = { buildTools, human, summarizeApp, normalizeFingerprint, splitImage, containerVerdict, SUITE_APP };

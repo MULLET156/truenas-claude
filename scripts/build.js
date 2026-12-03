@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 "use strict";
 /**
- * Build the installable file into dist/ with no npm dependencies:
- *   dist/truenas.mcpb   Claude desktop extension
- *   dist/SHA256SUMS
+ * Build the release files into dist/ with no npm dependencies:
+ *   dist/truenas.mcpb                       Claude desktop extension (install once)
+ *   dist/truenas-connector-<version>.tar.gz what the installed extension downloads to update itself
+ *   dist/SHA256SUMS                         checksums of both (the self-updater checks against it)
  *
  *   node scripts/build.js
  */
@@ -98,7 +99,8 @@ function zip(entries) {
 // ------------------------------------------------------------------ build
 
 const read = (p) => fs.readFileSync(path.join(ROOT, p));
-const CORE = ["allowlist.js", "mcp-stdio.js", "redact.js", "tools.js", "truenas.js", "update-check.js", "wsclient.js"];
+const CORE = ["allowlist.js", "logs.js", "mcp-stdio.js", "redact.js", "tools.js", "truenas.js", "update-check.js", "wsclient.js"];
+const { tar } = require("../extension/server/tar");
 
 function buildExtension() {
   const manifest = JSON.parse(read("extension/manifest.json"));
@@ -113,6 +115,9 @@ function buildExtension() {
   const entries = [
     { name: "manifest.json", data: read("extension/manifest.json") },
     { name: "server/index.js", data: read("extension/server/index.js") },
+    { name: "server/main.js", data: read("extension/server/main.js") },
+    { name: "server/self-update.js", data: read("extension/server/self-update.js") },
+    { name: "server/tar.js", data: read("extension/server/tar.js") },
     ...CORE.map((f) => ({ name: `server/core/${f}`, data: read(`core/${f}`) })),
     { name: "README.md", data: read("extension/README.md") },
     { name: "LICENSE", data: read("LICENSE") },
@@ -121,14 +126,31 @@ function buildExtension() {
   return { data: zip(entries), names: entries.map((e) => e.name) };
 }
 
+/** What the self-updater downloads: version.json, server/main.js and server/core/ (never index.js). */
+function buildConnectorTar() {
+  const { version } = JSON.parse(read("package.json"));
+  const entries = [
+    { name: "version.json", data: Buffer.from(JSON.stringify({ version }) + "\n") },
+    { name: "server/main.js", data: read("extension/server/main.js") },
+    ...CORE.map((f) => ({ name: `server/core/${f}`, data: read(`core/${f}`) })),
+  ];
+  return { data: zlib.gzipSync(tar(entries), { level: 9 }), names: entries.map((e) => e.name), file: `truenas-connector-${version}.tar.gz` };
+}
+
 if (require.main === module) {
   fs.mkdirSync(DIST, { recursive: true });
-  const ext = buildExtension().data;
-  fs.writeFileSync(path.join(DIST, "truenas.mcpb"), ext);
-  console.log(`dist/truenas.mcpb  ${(ext.length / 1024).toFixed(1)} KB`);
-  const sum = crypto.createHash("sha256").update(ext).digest("hex");
-  fs.writeFileSync(path.join(DIST, "SHA256SUMS"), `${sum}  truenas.mcpb\n`);
+  for (const old of fs.readdirSync(DIST)) if (/^truenas-connector-.*\.tar\.gz$/.test(old)) fs.rmSync(path.join(DIST, old));
+  const files = [["truenas.mcpb", buildExtension().data]];
+  const t = buildConnectorTar();
+  files.push([t.file, t.data]);
+  const sums = [];
+  for (const [name, data] of files) {
+    fs.writeFileSync(path.join(DIST, name), data);
+    console.log(`dist/${name}  ${(data.length / 1024).toFixed(1)} KB`);
+    sums.push(`${crypto.createHash("sha256").update(data).digest("hex")}  ${name}`);
+  }
+  fs.writeFileSync(path.join(DIST, "SHA256SUMS"), sums.join("\n") + "\n");
   console.log("dist/SHA256SUMS");
 }
 
-module.exports = { zip, crc32, buildExtension, CORE };
+module.exports = { zip, crc32, buildExtension, buildConnectorTar, CORE };

@@ -31,9 +31,27 @@ const LONG_RANDOM = /(?<![A-Za-z0-9_+=])(?=[A-Za-z0-9_+=]*[0-9])(?=[A-Za-z0-9_+=
 // …except these, which are useful and not secret.
 const SAFE_LONG = /^(sha256:)?[0-9a-f]{64}$|^[0-9a-f]{40}$|^[0-9a-f]{12}$/i; // image/container ids, git commits
 
+// Second guard for the Dental Office Suite's logs (they log only the page path, never query
+// strings or names), applied to all text:
+// - a URL or path keeps everything up to "?" and loses the rest;
+const QUERY_STRING = /((?:https?:\/\/|\/)[^\s?#"'<>]*)\?[^\s"'<>]*/gi;
+// - numbers after patient=, pat=, PatNum, apt=, AptNum (and /patients/123-style paths);
+const PATIENT_NUMBER = /\b(patient(?:_?id|num)?|pat(?:_?id)?|patnum|apt(?:_?id)?|aptnum)("?\s*[=:]\s*"?|\s+#?|#|_)(\d+)/gi;
+const PATIENT_PATH = /\/(patients?|pats?|appointments?|appts?|apts?)\/(\d+)/gi;
+// - email addresses and phone numbers.
+const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
+const PHONE = /(?<![\w.:/-])(?:\+?1[\s.-]?)?(?:\(\d{3}\)\s?|\d{3}[\s.-])\d{3}[\s.-]\d{4}(?![\w.:/-]*\d)/g;
+const CONTACT_LABEL = /\b(phone|tel|telephone|cell|mobile|fax|email|e-mail)("?\s*[:=]\s*"?)([^\s"',;&]+)/gi;
+
 function redactText(s) {
   if (typeof s !== "string" || !s) return s;
   let out = s;
+  out = out.replace(QUERY_STRING, `$1?${MASK}`);
+  out = out.replace(PATIENT_NUMBER, `$1$2${MASK}`);
+  out = out.replace(PATIENT_PATH, `/$1/${MASK}`);
+  out = out.replace(EMAIL, MASK);
+  out = out.replace(CONTACT_LABEL, (m, label, sep, v) => (v === MASK ? m : `${label}${sep}${MASK}`));
+  out = out.replace(PHONE, MASK);
   for (const re of VALUE_PATTERNS) out = out.replace(re, MASK);
   out = out.replace(ASSIGNMENT, (m, name, value) => (value === MASK ? m : name + MASK));
   out = out.replace(LONG_RANDOM, (m) => (SAFE_LONG.test(m) || /^sha256:/.test(m) ? m : MASK));

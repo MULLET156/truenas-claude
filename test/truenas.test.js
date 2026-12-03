@@ -83,6 +83,16 @@ test("changes are refused while Allow changes is off", async (t) => {
   assert.equal(nas.state.calls.length, 0);
 });
 
+test("replication.query only with a select of safe fields", async (t) => {
+  const nas = await startFakeTrueNAS();
+  const c = client(nas);
+  t.after(() => (c.close(), nas.close()));
+  await assert.rejects(c.call("replication.query"), /safe fields/);
+  await assert.rejects(c.call("replication.query", [[], { select: ["name", "ssh_credentials"] }]), /safe fields/);
+  const rows = await c.call("replication.query", [[], { select: ["name", "target_dataset"] }]);
+  assert.deepEqual(rows, [{ name: "suite to backup box", target_dataset: "backup/suite" }]);
+});
+
 test("subscriptions are limited to app logs", async (t) => {
   const nas = await startFakeTrueNAS();
   const c = client(nas);

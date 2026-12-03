@@ -12,7 +12,7 @@
  */
 
 const { connectWebSocket, normalizeFingerprint, PinError } = require("./wsclient");
-const { classify } = require("./allowlist");
+const { classify, REPLICATION_SAFE_FIELDS } = require("./allowlist");
 
 class NasError extends Error {
   constructor(message, extra = {}) {
@@ -189,6 +189,12 @@ function createClient({
     if (!kind || kind === "login") throw new NasError(`The connector isn't allowed to call ${method}.`, { code: "NOT_ALLOWED" });
     if (kind === "change" && !allowChanges) {
       throw new NasError('Changes are off. Turn on "Allow changes" in Claude → Settings → Extensions → TrueNAS → Configure, then try again.', { code: "CHANGES_OFF" });
+    }
+    if (method === "replication.query") {
+      const sel = params[1] && params[1].select;
+      if (!Array.isArray(sel) || !sel.length || sel.some((f) => !REPLICATION_SAFE_FIELDS.includes(f))) {
+        throw new NasError("replication.query is only allowed with a select of safe fields (its rows hold the SSH credential).", { code: "NOT_ALLOWED" });
+      }
     }
     if (method === "core.subscribe" && !/^app\.container_log_follow:/.test(String(params[0] || ""))) {
       throw new NasError("The connector may only subscribe to app logs.", { code: "NOT_ALLOWED" });
