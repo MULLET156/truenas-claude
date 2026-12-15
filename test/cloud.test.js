@@ -97,6 +97,43 @@ test("nas_cloud_backup_create: encrypted PUSH from settings, pool root leaves ou
   await assert.rejects(run("nas_cloud_backup_create", { path: "/mnt/TDCPOOL", credential: "b2", bucket: "tdc-backup", folder: "tdcpool", schedule: "23:30" }), /already backs up/);
 });
 
+test("nas_cloud_backup_create: refuses a bucket folder that already holds an earlier backup", async (t) => {
+  const { run, nas } = await setup(t, { fake: { remoteFolders: { "tdc-other/tdcpool": 5 } } });
+  await assert.rejects(run("nas_cloud_backup_create", { path: "/mnt/TDCPOOL", credential: "b2", bucket: "tdc-other", folder: "tdcpool", schedule: "23:30" }), /already holds 5 item/);
+  assert.ok(!nas.state.calls.some((x) => x.method === "cloudsync.create"));
+});
+
+test("nas_cloud_backup_update: an already-encrypted task keeps its own password and salt", async (t) => {
+  const { run, nas } = await setup(t);
+  await run("nas_cloud_backup_update", { task_id: 1, encryption: true, schedule: "1:00" });
+  const sent = nas.state.calls.find((x) => x.method === "cloudsync.update").params[1];
+  assert.ok(!("encryption_password" in sent) && !("encryption_salt" in sent));
+  assert.equal(nas.state.cloudTasks[0].encryption_password, "FakeCloudPass1");
+});
+
+test("a new task can't share a bucket with a root-folder SYNC task (they'd delete each other's files)", async (t) => {
+  const root = { ...task("/mnt/TDCPOOL/POOL/BACKUP"), attributes: { bucket: "TDC-TrueNas", folder: "/" }, encryption: false, filename_encryption: false, exclude: [".iso"] };
+  const { run, nas } = await setup(t, { fake: { cloudTasks: [root], remoteFolders: {} } });
+  await assert.rejects(run("nas_cloud_backup_create", { path: "/mnt/TDCPOOL", credential: "b2", bucket: "TDC-TrueNas", folder: "tdcpool", schedule: "23:30" }), /delete each other's files/);
+  assert.ok(!nas.state.calls.some((x) => x.method === "cloudsync.create"));
+  const ok = await run("nas_cloud_backup_create", { path: "/mnt/TDCPOOL", credential: "b2", bucket: "tdc-encrypted", folder: "tdcpool", schedule: "23:30" });
+  assert.equal(ok.created.bucket, "tdc-encrypted");
+  const list = await run("nas_cloud_backups");
+  assert.ok(list.notes.some((n) => /root of bucket TDC-TrueNas/.test(n)));
+  assert.ok(list.notes.some((n) => /"\*\.iso"/.test(n)));
+});
+
+test("turning encryption on for a task whose folder already has plain files is refused", async (t) => {
+  const plain = { ...task("/mnt/TDCPOOL/POOL/BACKUP"), attributes: { bucket: "TDC-TrueNas", folder: "/" }, encryption: false, filename_encryption: false };
+  const { run, nas } = await setup(t, { fake: { cloudTasks: [plain], remoteFolders: { "TDC-TrueNas/": 145 } } });
+  await assert.rejects(run("nas_cloud_backup_update", { task_id: 1, encryption: true }), /145 unencrypted item/);
+  assert.ok(!nas.state.calls.some((x) => x.method === "cloudsync.update"));
+});
+
+test("a wrong encryption password is explained", () => {
+  assert.match(plainError("[EFAULT] failed to authenticate decrypted block - bad password?"), /doesn't match/);
+});
+
 test("nas_cloud_backup_create: no encryption password in settings -> refused, nothing sent", async (t) => {
   const { run, nas } = await setup(t, { secrets: { b2KeyId: () => "x" } });
   await assert.rejects(run("nas_cloud_backup_create", { path: "/mnt/TDCPOOL", credential: "b2", bucket: "tdc-backup", folder: "tdcpool", schedule: "23:30" }), /encryption password and salt aren't set/);
@@ -130,7 +167,7 @@ test("the client refuses scripts, PULL/MOVE tasks and non-B2 credentials", async
 });
 
 test("nas_cloud_backup_update: only what's given; encryption back on uses settings", async (t) => {
-  const { run, nas } = await setup(t);
+  const { run, nas } = await setup(t, { fake: { cloudTasks: [{ ...task("/mnt/TDCPOOL/APPS"), encryption: false, filename_encryption: false, encryption_password: "", encryption_salt: "" }] } });
   const r = await run("nas_cloud_backup_update", { task_id: 1, schedule: "1:15", bandwidth_limit_kib: 2048, encryption: true });
   clean(r);
   const sent = nas.state.calls.find((x) => x.method === "cloudsync.update").params;

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.1 — 2026-12-15
+
+Protect existing Backblaze backups.
+
+- **No overlapping tasks in a bucket:** a new or changed upload task is refused if another upload task already writes to the same folder, a parent of it or the bucket root. A SYNC task deletes whatever in its folder isn't on the NAS, so two such tasks would delete each other's files.
+- **No mixing with an earlier backup:** a new task is refused if its bucket folder already holds files (it counts them with `cloudsync.list_directory`; names never leave the connector).
+- **Encryption on an existing unencrypted task** is refused when its folder already holds plain files; make a new encrypted task in a new bucket instead.
+- **An already-encrypted task keeps its own password and salt** on update (sending the settings' ones would have made the files already at Backblaze unreadable with the task's settings).
+- `nas_cloud_backups` now notes a SYNC to a bucket's root, and an exclude like `.iso` that only matches a file named exactly that (`*.iso` leaves out every .iso file). A wrong encryption password is explained in plain words.
+
 ## 0.7.0 — 2026-12-15
 
 Off-site backup to Backblaze B2 (TrueNAS Cloud Sync): see, set up, run and prove it with a test restore.
