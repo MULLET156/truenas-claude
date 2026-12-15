@@ -15,6 +15,7 @@ const { probeFingerprint, normalizeFingerprint, certWarnings, explainConnectErro
 const { redact, redactText } = require("./redact");
 const { isGenericReadable, splitMethod, REPLICATION_SAFE_FIELDS, KEYCHAIN_SAFE_FIELDS } = require("./allowlist");
 const { filterEvents, formatLine } = require("./logs");
+const { inventoryTool } = require("./inventory");
 
 const SUITE_APP = "dental-office-suite";
 const LOG_STATES = ["RUNNING", "CRASHED", "DEPLOYING"];
@@ -345,8 +346,11 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
           roles: Array.isArray(priv.roles) ? priv.roles : null,
           privilege: priv.name || null,
           sign_in_method: s.auth_method,
-          ...(s.auth_method === "auth.login_with_api_key"
-            ? { note: "Signed in the older way (auth.login_with_api_key), which TrueNAS 27 removes. Fill in the TrueNAS user name in the settings to use auth.login_ex." }
+          api: s.api,
+          ...(s.legacy
+            ? { read_only: "This is an older TrueNAS (SCALE 24.10 or earlier) using its older API: the connector only reads it, whatever \"Allow changes\" says. nas_inventory lists everything needed to rebuild it." }
+            : s.auth_method === "auth.login_with_api_key"
+            ? { note: "Signed in the older way (auth.login_with_api_key), which TrueNAS is phasing out. Fill in the TrueNAS user name in the settings to use auth.login_ex." }
             : {}),
           certificate: { fingerprint: s.fingerprint, ...(s.cert ? { valid_to: s.cert.valid_to } : {}) },
           ...(s.cert && Date.parse(s.cert.valid_to) < now().getTime()
@@ -774,6 +778,8 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
         return { method: m, result };
       },
     },
+
+    inventoryTool(nas, READ),
 
     // ------------------------------------------------------------------ changes
     {

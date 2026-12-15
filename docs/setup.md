@@ -97,6 +97,15 @@ If you ever replace or renew the NAS's certificate, the connector stops and says
 
 From then on, say which box in your commands ("is anything wrong on office?", "show the pools on backup"). If you don't, Claude asks.
 
+## Reading an older TrueNAS before a rebuild (SCALE 22.12 – 24.10)
+
+Older TrueNAS SCALE versions don't have the newer API. The connector notices this by itself and uses the older one, **read-only**: it can look at everything (`nas_inventory`) but every change is refused. That's what you need before reinstalling: a full list of how the box is set up.
+
+1. Add the old box as another TrueNAS host (above), with its address on your home network, or its Tailscale/WireGuard address if you're not at home.
+2. Make an API key on the old box: the **gear icon / user menu (top right) → API Keys → Add**. On these older versions an API key has **full admin rights** (there are no roles yet). The connector still only reads, but keep the key in the extension settings only, and **delete the key on the old box after the rebuild**.
+3. Pin its certificate as in step 5, then ask Claude: *"nas_connection_check HOME"*, then *"take an inventory of HOME for the rebuild"*.
+4. **Before you reinstall:** if any dataset is encrypted, download the pool's encryption keys (**Storage → the pool → Export Keys**) or have its passphrase. Without them the data can't be unlocked on the new install. The inventory warns about this.
+
 ## When something's wrong
 
 | Claude says | Do this |

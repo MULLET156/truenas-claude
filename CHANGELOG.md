@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0 — 2026-12-15
+
+Read an older TrueNAS and take a full inventory, to rebuild it on a fresh install of TrueNAS 27.
+
+- **New `nas_inventory`** (read-only): pools with their disk layout (mirror, RAIDZ, single disk…), disks, datasets and zvols with the settings worth copying (compression, record size, quotas, sync, encryption, ACL type…), each dataset folder's permissions, SMB/NFS shares and their settings, users and groups (UIDs, groups, SMB on/off, whether there's an SSH key; never passwords, hashes or keys), services that are on, UPS, apps with their `/mnt` folders, ports and images, every schedule (snapshots, replication, cloud sync, rsync, scrub, SMART, cron), network and certificate names. Ends with **findings**: no redundancy, pool over 80% full, compression off, dedup on, datasets without snapshots, nothing copied off the box, no scrub, SMB1 on, encrypted datasets (export the keys before reinstalling), apps that won't carry over (Kubernetes apps, data in `.ix-apps`/ix-volumes), SMB users whose passwords are set again. A part the NAS or the role doesn't allow is listed under `unavailable`; the rest still comes back.
+- **Older TrueNAS (SCALE 22.12 – 24.10), read-only.** These have no `/api/current`, only the older `/websocket` API. When `/api/current` is refused, the connector switches to it by itself (same pinned certificate, signs in with the API key) and then **refuses every change**, whatever "Allow changes" says. `nas_connection_check` says which API it uses.
+- **Inventory-only methods.** The user, group, cloud sync, rsync, cron, certificate, UPS, SMB/NFS settings and Kubernetes-app methods can only be called from `nas_inventory`, which keeps a fixed list of safe fields from each row. `nas_query` still can't reach them. For Kubernetes apps only `/mnt` paths, port numbers and the image are taken from their settings (environment variables are skipped).
+- **Permissions:** `filesystem.getacl` is allowed for a dataset's own folder under `/mnt` only (owner, group, permission entries). It reads no file and lists no folder.
+- **Checked against TrueNAS 27.0.1** (`api/v27_0_0`): sign-in (`auth.login_ex` with `API_KEY_PLAIN`) and every method the connector uses are still there. A `DENIED` sign-in answer (new in 27) is explained; `auth.login_with_api_key` still exists as the fallback.
+
 ## 0.5.0 — 2026-12-02
 
 Replication: copy snapshots to a second TrueNAS (issue #13).

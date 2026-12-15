@@ -40,6 +40,7 @@ Each box has a short **codename** you use in commands, like "check backups on **
 | `nas_suite_check` | Every part of the Dental Office Suite (`dental-office-suite`): state, image and tag, problem lines from the last hour, and a verdict (OK, restarting, crashed, errors in the last hour) |
 | `nas_app_logs` | The last lines of one part's log (e.g. `tdc-dashboard`), optionally only lines containing some text (`grep`) or from the last N minutes, with private details hidden |
 | `nas_backup_check` | A dataset's snapshot tasks, newest snapshot and its age, and each replication's last run, result and age; warns if snapshots or copies stop or fail |
+| `nas_inventory` | Everything needed to rebuild a TrueNAS: pools and disk layout, datasets and zvols with their settings, dataset folder permissions, SMB/NFS shares, users and groups (no passwords or keys), services, apps with their `/mnt` folders and ports, every backup schedule (snapshots, replication, cloud sync, rsync, scrub, SMART, cron), network and certificate names, plus findings about redundancy and performance. Also reads an **older TrueNAS (SCALE 22.12 – 24.10)**, read-only |
 | `nas_query` | Read-only lookups (`.query`, `.get_instance`, `.config`) for a fixed list of namespaces |
 
 **Change** (only when **Allow changes** is on; Claude says exactly what will change and waits for your yes):
@@ -63,7 +64,9 @@ Every change reads the result back (for example, the app is RUNNING again). Long
 
 - **Read-only by default.** The change tools refuse to run unless **Allow changes** is on. This version has **no** tools that delete anything, wipe disks, shut down, install TrueNAS updates or change users or keys.
 - **Allow list.** The connector can call only the TrueNAS methods listed in [`core/allowlist.js`](core/allowlist.js). There's no "call any method" tool.
-- **No file contents.** Nothing reads, copies or lists files in datasets. App settings and environment variables (`app.config`) are never requested.
+- **No file contents.** Nothing reads, copies or lists files in datasets. App settings and environment variables (`app.config`) are never requested. The one exception to "no `filesystem.*`" is `filesystem.getacl` in `nas_inventory`: it reads who may use a dataset's own folder (owner, group, permission entries), never what's in it.
+- **Inventory keeps safe fields only.** User, cloud sync, certificate, UPS, cron and old-style app rows also hold secrets (password hashes, SSH keys, cloud credentials, private keys, commands, app settings). Those methods can only be called inside `nas_inventory`, which keeps a fixed list of safe fields from each row (for old apps: just `/mnt` folders, port numbers and the image) before anything else sees them.
+- **Older TrueNAS is read-only.** On SCALE 22.12 – 24.10 (the older `/websocket` API) every change is refused, whatever the settings say.
 - **Secrets and private details hidden.** Anything that looks like a key, token, password or secret is shown as `[hidden]`, in results and in the log. So is anything after `?` in a web address, numbers after `patient=`, `PatNum`, `apt=` and the like, email addresses and phone numbers.
 - **Pinned certificate.** TrueNAS uses its own self-signed certificate. The connector checks it against the SHA-256 fingerprint in the settings before it sends anything, and never switches certificate checks off.
 - **The key stays in the settings.** Claude Desktop keeps it in Windows secure storage. Claude never asks for it in chat, prints it or logs it.
