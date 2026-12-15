@@ -16,7 +16,7 @@ async function setup(t, { allowChanges = false, fake = {}, client = {}, now: rea
   return { nas, c, tools, run: (name, args) => tools[name].run(args) };
 }
 
-const CHANGE_TOOLS = ["nas_app_restart", "nas_app_stop", "nas_app_start", "nas_app_update_image", "nas_app_install_yaml", "nas_dataset_create", "nas_snapshot_create", "nas_snapshot_task_create", "nas_snapshot_task_update", "nas_replication_task_create", "nas_replication_run"];
+const CHANGE_TOOLS = ["nas_cloud_credential_create", "nas_cloud_backup_create", "nas_cloud_backup_update", "nas_cloud_backup_run", "nas_cloud_restore_test", "nas_cloud_restore_test_delete", "nas_app_restart", "nas_app_stop", "nas_app_start", "nas_app_update_image", "nas_app_install_yaml", "nas_dataset_create", "nas_snapshot_create", "nas_snapshot_task_create", "nas_snapshot_task_update", "nas_replication_task_create", "nas_replication_run"];
 
 test("every tool has a nas_ name, a description and annotations; changes are marked", async (t) => {
   const { tools } = await setup(t);
@@ -30,7 +30,8 @@ test("every tool has a nas_ name, a description and annotations; changes are mar
     assert.equal(tool.annotations.readOnlyHint, !isChange, tool.name);
     if (isChange) assert.match(tool.description, /^CHANGE \(needs Allow changes\)/, tool.name);
   }
-  assert.ok(!Object.keys(tools).some((n) => /delete|destroy|wipe|reboot|shutdown|rollback/.test(n)), "no destructive tools in the first version");
+  // The only delete: restore-test copies the connector made itself.
+  assert.deepEqual(Object.keys(tools).filter((n) => /delete|destroy|wipe|reboot|shutdown|rollback/.test(n)), ["nas_cloud_restore_test_delete"]);
 });
 
 test("nas_connection_check shows version, user, roles and fingerprint", async (t) => {

@@ -158,6 +158,7 @@ function datasetRow(d, properties) {
   const row = { id: d.id, type: d.type, name: d.name, pool: d.pool };
   for (const k of ["used", "available", "usedbysnapshots", "quota", "refquota", "compressratio"]) if (want(k)) row[k] = d.zfs[k];
   if (want("mountpoint")) row.mountpoint = d.zfs.mountpoint;
+  if (d.userProps) row.user_properties = d.userProps;
   if (want("encryption")) row.encrypted = d.zfs.encryption !== "off";
   if (want("encryptionroot")) row.encryption_root = d.zfs.encryptionroot;
   if (want("keystatus")) row.key_loaded = d.zfs.keystatus === "available";
@@ -220,7 +221,19 @@ async function startFakeTrueNAS(opts = {}) {
     nextJob: 1,
     logLines: opts.logLines || ["starting gateway v0.17.0", "listening on http://127.0.0.1:8787", `OD_CUSTOMER_KEY=${"Zq8".repeat(12)}`, `Authorization: Bearer ${"tok".repeat(10)}`],
     failJob: opts.failJob || null,
+    // Made-up files (names only, no contents) for counting; what the cloud holds after a push.
+    files: new Map([
+      ["/mnt/TDCPOOL/APPS/opendental-gateway/config/settings.json", { size: 1200 }],
+      ["/mnt/TDCPOOL/APPS/opendental-gateway/config/notes.txt", { size: 300 }],
+      ["/mnt/TDCPOOL/APPS/opendental-gateway/data/a.db", { size: 50000 }],
+      ["/mnt/TDCPOOL/office/letter.txt", { size: 999 }],
+    ]),
+    remoteFiles: new Map(),
+    cloudCreds: opts.cloudCreds ?? [{ id: 1, name: "b2", provider: { type: "B2", account: "fakeaccount", key: "K00" + "x".repeat(28) } }],
+    cloudTasks: opts.cloudTasks ?? [{ id: 1, description: "to cloud", direction: "PUSH", transfer_mode: "SYNC", path: "/mnt/TDCPOOL/office", enabled: true, attributes: { bucket: "tdc-backup", folder: "/office" }, credentials: 1, encryption: true, filename_encryption: true, encryption_password: "FakeCloudPass1", encryption_salt: "FakeCloudSalt1", snapshot: false, transfers: null, bwlimit: [], exclude: [], pre_script: "", post_script: "", schedule: { minute: "0", hour: "2", dom: "*", month: "*", dow: "*" }, job: { id: 7, method: "cloudsync.sync", state: "FAILED", time_started: { $date: nowMs - 9 * 3600000 }, time_finished: { $date: nowMs - 8 * 3600000 }, progress: { percent: 10, description: "3 / 30, 1.0 MiB / 10 MiB, 1 MiB/s, ETA -" }, error: "[EFAULT] Failed to copy: 401 unauthorized bad_auth_token\nfile list follows /mnt/TDCPOOL/office/letter.txt" }, locked: false }],
   };
+  state.remoteFiles = new Map([...state.files]);
+  const cloudRow = (t) => ({ ...t, credentials: { ...(state.cloudCreds.find((c) => c.id === t.credentials) || { id: t.credentials, name: "?", provider: { type: "B2" } }) } });
 
   function startJob(method, effect) {
     const id = state.nextJob++;
@@ -287,8 +300,9 @@ async function startFakeTrueNAS(opts = {}) {
     "pool.query": () => ({ result: [{ id: 1, name: "TDCPOOL", guid: "1", status: "ONLINE", path: "/mnt/TDCPOOL", healthy: true, warning: false, status_code: "OK", status_detail: null, size: 4e12, allocated: 1e12, free: 3e12, scan: { function: "SCRUB", state: "FINISHED", end_time: { $date: 1764000000000 }, errors: 0 }, topology: { data: [{ type: "MIRROR", status: "ONLINE", children: [{ type: "DISK", disk: "sda", status: "ONLINE" }, { type: "DISK", disk: "sdb", status: "ONLINE" }] }], log: [], cache: [], spare: [], special: [], dedup: [] } }] }),
     "pool.dataset.query": ([filters = [], options = {}]) => ({ result: filterRows(state.datasets, filters).map((d) => datasetRow(d, options.extra && options.extra.properties)) }),
     "pool.dataset.create": ([data]) => {
-      if (data.share_type !== "APPS") return { error: callError("EINVAL", "expected APPS preset in tests") };
+      if (data.share_type !== "APPS" && !/\/restore-test-/.test(data.name)) return { error: callError("EINVAL", "expected APPS preset in tests") };
       const d = ds(data.name, 0);
+      if (data.user_properties) d.userProps = Object.fromEntries(data.user_properties.map((u) => [u.key, { value: u.value, rawvalue: u.value, source: "LOCAL" }]));
       state.datasets.push(d);
       return { result: datasetRow(d) };
     },
@@ -325,6 +339,10 @@ async function startFakeTrueNAS(opts = {}) {
         }),
       }),
     "core.get_jobs": ([filters = []]) => {
+      if (!(filters[0] && filters[0][0] === "id")) {
+        // Other filters (method, state): a plain filter over every job, no state change.
+        return { result: filterRows([...state.jobs.values()], filters) };
+      }
       const id = filters[0] && filters[0][2];
       const j = state.jobs.get(id);
       if (!j) return { result: [] };
@@ -339,7 +357,7 @@ async function startFakeTrueNAS(opts = {}) {
           j.state = "SUCCESS";
         }
       }
-      return { result: [{ id: j.id, method: j.method, state: j.state, result: null, error: j.error || null, progress: { percent: 50, description: "working" } }] };
+      return { result: [{ id: j.id, method: j.method, state: j.state, result: null, error: j.error || null, progress: j.progress || { percent: 50, description: "working" }, arguments: j.arguments }] };
     },
     "core.subscribe": ([event], sess) => {
       const ident = `sub-${state.nextJob++}`;
@@ -440,7 +458,88 @@ async function startFakeTrueNAS(opts = {}) {
     "ups.config": () => ({ result: { mode: "MASTER", identifier: "ups", driver: "usbhid-ups", port: "auto", monuser: "upsmon", monpwd: "FakeUpsPassword123", shutdown: "BATT", shutdowntimer: 30 } }),
     "pool.scrub.query": () => ({ result: [] }),
     "smart.test.query": () => ({ result: [{ id: 1, type: "SHORT", desc: "weekly", all_disks: true, disks: [], schedule: { hour: "3", dom: "*", month: "*", dow: "0" } }] }),
-    "cloudsync.query": () => ({ result: [{ id: 1, description: "to cloud", direction: "PUSH", transfer_mode: "SYNC", path: "/mnt/TDCPOOL/office", enabled: true, attributes: { bucket: "tdc-backup", folder: "/office" }, credentials: { id: 1, name: "b2", provider: "B2", attributes: { account: "fakeaccount", key: "K00" + "x".repeat(28) } }, encryption: true, encryption_password: "FakeCloudPass1", schedule: { minute: "0", hour: "2", dom: "*", month: "*", dow: "*" } }] }),
+    // ---- Cloud Sync (25.10 shapes: credentials.provider is an object holding the keys).
+    "cloudsync.query": ([filters = []]) => ({ result: filterRows(state.cloudTasks.map(cloudRow), filters) }),
+    "cloudsync.credentials.query": () => ({ result: state.cloudCreds.map((c) => ({ ...c, provider: { ...c.provider } })) }),
+    "cloudsync.list_buckets": ([id]) => {
+      const c = state.cloudCreds.find((x) => x.id === id);
+      if (!c) return { error: callError("ENOENT", "credential not found") };
+      return { result: [{ Name: "tdc-backup", Path: "tdc-backup", IsDir: true, IsBucket: true }, { Name: "tdc-other", Path: "tdc-other", IsDir: true, IsBucket: true }] };
+    },
+    "cloudsync.credentials.create": ([data]) => {
+      if (!data || !data.provider || data.provider.type !== "B2" || !data.provider.account || !data.provider.key) return { error: callError("EINVAL", "provider: invalid") };
+      if (data.provider.key === "bad-key") return { error: callError("EINVAL", "B2 says: 401 unauthorized bad_auth_token " + data.provider.key) };
+      const c = { id: state.cloudCreds.length + 10, name: data.name, provider: { ...data.provider } };
+      state.cloudCreds.push(c);
+      return { result: c };
+    },
+    "cloudsync.create": ([data]) => {
+      const cred = state.cloudCreds.find((x) => x.id === data.credentials);
+      if (!cred) return { error: callError("EINVAL", "credentials: not found") };
+      if (data.encryption && !data.encryption_password) return { error: callError("EINVAL", "encryption_password: required") };
+      const t = { id: state.cloudTasks.length + 20, transfers: null, bwlimit: [], exclude: [], include: [], pre_script: "", post_script: "", args: "", enabled: true, snapshot: false, encryption: false, filename_encryption: false, encryption_password: "", encryption_salt: "", description: "", ...data, credentials: cred.id, job: null, locked: false };
+      state.cloudTasks.push(t);
+      return { result: cloudRow(t) };
+    },
+    "cloudsync.update": ([id, data]) => {
+      const t = state.cloudTasks.find((x) => x.id === id);
+      if (!t) return { error: callError("ENOENT", "not found") };
+      Object.assign(t, data);
+      return { result: cloudRow(t) };
+    },
+    "cloudsync.sync": ([id, options = {}]) => {
+      const t = state.cloudTasks.find((x) => x.id === id);
+      if (!t) return { error: callError("ENOENT", "not found") };
+      const jid = startJob("cloudsync.sync", () => {
+        if (!options.dry_run) state.remoteFiles = new Map([...state.files].filter(([p]) => p.startsWith(t.path + "/")));
+      });
+      const j = state.jobs.get(jid);
+      j.arguments = [id, options];
+      j.progress = { percent: 42, description: "12 / 40, 1.234 GiB / 5.000 GiB, 10.000 MiB/s, ETA 6m30s, checks: 3 / 3" };
+      t.job = j;
+      return { result: jid };
+    },
+    "cloudsync.sync_onetime": ([data, options = {}]) => {
+      const jid = startJob("cloudsync.sync_onetime", () => {
+        const src = state.cloudTasks.find((x) => x.credentials === data.credentials && x.attributes.bucket === data.attributes.bucket);
+        const base = src ? src.path : "/mnt/TDCPOOL";
+        const inc = data.include || [];
+        for (const [p, f] of state.remoteFiles) {
+          const rel = p.slice(base.length);
+          const ok = !inc.length || inc.some((i) => (i.endsWith("/**") ? rel.startsWith(i.slice(0, -2)) : rel === i));
+          if (ok && !(opts.restoreDrops && opts.restoreDrops.includes(rel))) state.files.set(data.path + rel, { ...f });
+        }
+      });
+      const j = state.jobs.get(jid);
+      j.arguments = [{ ...data, encryption_password: data.encryption_password ? "********" : "", encryption_salt: data.encryption_salt ? "********" : "" }, options];
+      j.progress = { percent: 0, description: "Starting" };
+      state.lastOnetime = data;
+      return { result: jid };
+    },
+    "filesystem.listdir": ([path]) => {
+      const isDir = path === "/mnt" || state.datasets.some((d) => `/mnt/${d.id}` === path) || [...state.files.keys()].some((p) => p.startsWith(path + "/"));
+      if (!isDir) return { error: callError("ENOENT", `Directory ${path} does not exist`, 2) };
+      const kids = new Map();
+      for (const [p, f] of state.files) {
+        if (!p.startsWith(path + "/")) continue;
+        const rest = p.slice(path.length + 1).split("/");
+        const child = `${path}/${rest[0]}`;
+        if (rest.length === 1) kids.set(child, { name: rest[0], path: child, type: "FILE", size: f.size, is_ctldir: false });
+        else if (!kids.has(child)) kids.set(child, { name: rest[0], path: child, type: "DIRECTORY", size: 4096, is_ctldir: false });
+      }
+      for (const d of state.datasets) {
+        const mp = `/mnt/${d.id}`;
+        if (mp.startsWith(path + "/") && !mp.slice(path.length + 1).includes("/") && !kids.has(mp)) kids.set(mp, { name: mp.split("/").pop(), path: mp, type: "DIRECTORY", size: 4096, is_ctldir: false });
+      }
+      kids.set(`${path}/.zfs`, { name: ".zfs", path: `${path}/.zfs`, type: "DIRECTORY", size: 0, is_ctldir: true });
+      return { result: [...kids.values()] };
+    },
+    "pool.dataset.delete": ([id, o = {}]) => {
+      const before = state.datasets.length;
+      state.datasets = state.datasets.filter((d) => d.id !== id && !(o.recursive && d.id.startsWith(id + "/")));
+      for (const p of [...state.files.keys()]) if (p.startsWith(`/mnt/${id}/`)) state.files.delete(p);
+      return before === state.datasets.length ? { error: callError("ENOENT", `${id} not found`, 2) } : { result: true };
+    },
     "rsynctask.query": () => ({ result: [] }),
     "cronjob.query": () => ({ result: [{ id: 1, description: "nightly", user: "root", enabled: true, command: "curl -H 'Authorization: Bearer FAKEFAKEFAKEFAKE' https://example.invalid", schedule: { minute: "0", hour: "1", dom: "*", month: "*", dow: "*" } }] }),
     "certificate.query": () => ({ result: [{ id: 1, name: "truenas_default", common: "localhost", san: ["DNS:localhost"], issuer: "external", from: "Mon Jan 1 2026", until: "Wed Jan 1 2027", privatekey: FAKE_PEM, certificate: "-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----" }] }),

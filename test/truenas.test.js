@@ -80,7 +80,7 @@ test("only allow-listed methods can be called", async (t) => {
   const c = client(nas);
   t.after(() => (c.close(), nas.close()));
   for (const m of ["filesystem.listdir", "filesystem.get", "filesystem.file_get_contents", "app.config", "app.delete", "pool.dataset.delete", "pool.snapshot.delete", "system.reboot", "system.shutdown", "update.run", "user.query", "api_key.query", "certificate.query", "cloudsync.credentials.query", "core.call", "auth.login_ex"]) {
-    await assert.rejects(c.call(m), /isn.t allowed|only used inside nas_inventory/, m);
+    await assert.rejects(c.call(m), /isn.t allowed|only used inside nas_inventory|may only delete restore-test/, m);
   }
   assert.equal(nas.state.calls.length, 0, "refused methods never reach the NAS");
 });
@@ -162,5 +162,5 @@ test("allow list: generic reads only for listed namespaces", () => {
   assert.equal(isGenericReadable("mail.config"), false);
   assert.equal(isGenericReadable("replication.query"), false);
   assert.equal(classify("pool.dataset.create"), "change");
-  assert.equal(classify("pool.dataset.delete"), null);
+  assert.equal(classify("pool.dataset.delete"), "change"); // restore-test-* only (truenas.js)
 });

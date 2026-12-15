@@ -65,10 +65,10 @@ function readHosts(get) {
  * Build the tools for several hosts from the single-host tools.
  * hosts: from readHosts; makeClient(host) -> client; buildTools(client, { allowChanges }) -> tools.
  */
-function buildMultiHostTools(hosts, { makeClient, buildTools, problems = [] }) {
+function buildMultiHostTools(hosts, { makeClient, buildTools, problems = [], toolOptions = {} }) {
   const entries = hosts.map((h) => {
     const client = makeClient(h);
-    return { host: h, client, tools: Object.fromEntries(buildTools(client, { allowChanges: h.allowChanges }).map((t) => [t.name, t])) };
+    return { host: h, client, tools: Object.fromEntries(buildTools(client, { ...toolOptions, allowChanges: h.allowChanges }).map((t) => [t.name, t])) };
   });
   const codenames = entries.map((e) => e.host.codename);
   // The tool list (names, descriptions, schemas) from a template: the first host, or a placeholder.

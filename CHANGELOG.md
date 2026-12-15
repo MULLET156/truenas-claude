@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.0 — 2026-12-15
+
+Off-site backup to Backblaze B2 (TrueNAS Cloud Sync): see, set up, run and prove it with a test restore.
+
+- **Read:** `nas_cloud_backups` (every Cloud Sync task with its last run: state, time, files and bytes, error in plain words), `nas_cloud_credentials` (cloud account names and provider; with `buckets: true`, the buckets each B2 account can see), `nas_cloud_job` (progress: percent, files, bytes, speed, time left). No keys, passwords or salts, ever.
+- **Change** (Allow changes; Claude states the change and waits for a yes): `nas_cloud_credential_create` (Backblaze B2), `nas_cloud_backup_create` / `nas_cloud_backup_update` (upload-only tasks; encrypted contents and names by default; snapshot before sync on by default; a pool-root backup leaves out `restore-test-*`), `nas_cloud_backup_run` (now or dry run), `nas_cloud_restore_test` (one folder or up to 20 files into a NEW `<pool>/restore-test-<date>` dataset, copy only; then file count and total size of the copy next to the original's, and a PASS/CHECK/FAIL verdict) and `nas_cloud_restore_test_delete` (only `restore-test-*` datasets).
+- **New settings** (install the new `.mcpb` once by hand to see them): Backblaze key ID, Backblaze application key, Cloud backup encryption password, Cloud backup encryption salt (all stored as secrets), and **Allow risky changes** (needed to turn encryption off). The secrets never come from chat: the tools refuse inputs that aren't in their list, and every answer and error is scrubbed of their values.
+- **Client guards:** no scripts on cloud tasks, PUSH only, never MOVE, B2 credentials only, one-time runs only PULL+COPY into a restore-test dataset, dataset deletes only for restore-test datasets, encryption off refused without Allow risky changes.
+- **Roles** to add to the Claude privilege: `CLOUD_SYNC_READ`, `CLOUD_SYNC_WRITE`, `DATASET_WRITE`, `DATASET_DELETE`, `FILESYSTEM_ATTRS_READ` (README).
+- **Fix:** `nas_inventory` showed a cloud sync task's provider as the whole credential object on TrueNAS 25.x (where it holds the keys; they were still masked by redaction). Now only the provider type.
+- Checked against TrueNAS 25.10 (`api/v25_10_5`, `plugins/cloud_sync.py`, `filesystem.py`).
+
 ## 0.6.0 — 2026-12-15
 
 Read an older TrueNAS and take a full inventory, to rebuild it on a fresh install of TrueNAS 27.

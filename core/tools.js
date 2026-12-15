@@ -16,6 +16,7 @@ const { redact, redactText } = require("./redact");
 const { isGenericReadable, splitMethod, REPLICATION_SAFE_FIELDS, KEYCHAIN_SAFE_FIELDS } = require("./allowlist");
 const { filterEvents, formatLine } = require("./logs");
 const { inventoryTool } = require("./inventory");
+const { cloudTools } = require("./cloud");
 
 const SUITE_APP = "dental-office-suite";
 const LOG_STATES = ["RUNNING", "CRASHED", "DEPLOYING"];
@@ -209,7 +210,7 @@ function summarizeApp(a) {
   };
 }
 
-function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait = { interval: 2000, timeout: 120000 } } = {}) {
+function buildTools(nas, { allowChanges = false, allowRiskyChanges = false, cloudSecrets = {}, now = () => new Date(), appWait = { interval: 2000, timeout: 120000 }, restoreWait } = {}) {
   const changesOff = () => {
     if (!allowChanges) {
       throw new NasError('Changes are off. Turn on "Allow changes" in Claude → Settings → Extensions → TrueNAS → Configure, then ask again.', { code: "CHANGES_OFF" });
@@ -1204,6 +1205,8 @@ function buildTools(nas, { allowChanges = false, now = () => new Date(), appWait
       },
     },
   ];
+
+  tools.push(...cloudTools(nas, { allowChanges, allowRiskyChanges, secrets: cloudSecrets, now, READ, CHANGE, ...(restoreWait !== undefined ? { restoreWait } : {}) }));
 
   // Hide secrets in every answer, whatever the tool.
   return tools.map((t) => ({ ...t, run: async (args) => redact(await t.run(args || {})) }));

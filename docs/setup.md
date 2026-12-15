@@ -30,6 +30,7 @@ That's all Claude needs to read. Later, if you want it to make changes, edit the
 | take snapshots | `SNAPSHOT_WRITE` |
 | set up or change periodic snapshot schedules | `SNAPSHOT_TASK_WRITE` |
 | set up and run replication (copies to another TrueNAS) | `REPLICATION_TASK_WRITE` (and `KEYCHAIN_CREDENTIAL_READ`, part of `READONLY_ADMIN`, to find your SSH connection by name) |
+| set up, run and test-restore Backblaze (cloud) backups | `CLOUD_SYNC_READ`, `CLOUD_SYNC_WRITE`, `DATASET_WRITE`, `DATASET_DELETE` (only restore-test copies), `FILESYSTEM_ATTRS_READ` (part of `READONLY_ADMIN`). See the README's Backblaze section. |
 
 Also turn on **Allow changes** in the extension settings (step 4).
 

@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "truenas",
   "display_name": "TrueNAS",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Let Claude check and care for the office TrueNAS box: health, alerts, pools, space, snapshots, apps and app logs, with a one-call check of the Dental Office Suite and its backups. Changes (restart or update an app, install an app from YAML, make a dataset or snapshot) only with \"Allow changes\". Independent project, not affiliated with iXsystems.",
   "long_description": "Talks to TrueNAS SCALE 25.10 over its JSON-RPC WebSocket API (wss://<NAS>/api/current), the API that replaces the old REST API. The connection is pinned to the NAS's own certificate: the API key is sent only after the certificate matches the fingerprint in the settings. Read-only unless you turn on \"Allow changes\", and Claude asks before each change. There's no \"call any method\" tool, nothing reads files on the NAS, and anything that looks like a key, token or password is hidden from results and logs.",
   "author": {
@@ -30,6 +30,11 @@
         "NAS_API_KEY": "${user_config.api_key}",
         "NAS_CERT_FINGERPRINT": "${user_config.cert_fingerprint}",
         "NAS_ALLOW_CHANGES": "${user_config.allow_changes}",
+        "NAS_ALLOW_RISKY_CHANGES": "${user_config.allow_risky_changes}",
+        "NAS_B2_KEY_ID": "${user_config.b2_key_id}",
+        "NAS_B2_APP_KEY": "${user_config.b2_app_key}",
+        "NAS_CLOUD_ENC_PASSWORD": "${user_config.cloud_enc_password}",
+        "NAS_CLOUD_ENC_SALT": "${user_config.cloud_enc_salt}",
         "NAS_CHECK_UPDATES": "${user_config.check_updates}",
         "NAS_AUTO_UPDATE": "${user_config.auto_update}",
         "NAS2_CODENAME": "${user_config.host2_codename}",
@@ -145,6 +150,42 @@
     {
       "name": "nas_replication_run",
       "description": "Run a replication task now and wait for the result (needs Allow changes)"
+    },
+    {
+      "name": "nas_cloud_backups",
+      "description": "Off-site (cloud) backup tasks and their last run"
+    },
+    {
+      "name": "nas_cloud_credentials",
+      "description": "Cloud credential names and their buckets (no keys)"
+    },
+    {
+      "name": "nas_cloud_job",
+      "description": "Progress of a cloud backup or restore"
+    },
+    {
+      "name": "nas_cloud_credential_create",
+      "description": "Add a Backblaze B2 credential (key from settings)"
+    },
+    {
+      "name": "nas_cloud_backup_create",
+      "description": "Create an encrypted cloud backup task"
+    },
+    {
+      "name": "nas_cloud_backup_update",
+      "description": "Change a cloud backup task"
+    },
+    {
+      "name": "nas_cloud_backup_run",
+      "description": "Run a cloud backup now or as a dry run"
+    },
+    {
+      "name": "nas_cloud_restore_test",
+      "description": "Test-restore a folder into a restore-test dataset"
+    },
+    {
+      "name": "nas_cloud_restore_test_delete",
+      "description": "Delete a restore-test dataset"
     }
   ],
   "user_config": {
@@ -184,8 +225,43 @@
     "allow_changes": {
       "type": "boolean",
       "title": "Allow changes (this TrueNAS)",
-      "description": "Let Claude restart, stop, start and update apps, install an app from YAML, and make datasets and snapshots. Claude asks before each change. Nothing that deletes is included.",
+      "description": "Let Claude restart, stop, start and update apps, install an app from YAML, make datasets and snapshots, and set up, run and test-restore cloud backups. Claude asks before each change. The only delete is a restore-test copy it made.",
       "default": false,
+      "required": false
+    },
+    "allow_risky_changes": {
+      "type": "boolean",
+      "title": "Allow risky changes (all TrueNAS hosts)",
+      "description": "Needed for changes that can expose or lose data, such as a cloud backup WITHOUT encryption. Leave off.",
+      "default": false,
+      "required": false
+    },
+    "b2_key_id": {
+      "type": "string",
+      "title": "Backblaze key ID",
+      "description": "From the Backblaze site → Application Keys. Used only to add the Backblaze credential to the NAS; never shown to Claude.",
+      "sensitive": true,
+      "required": false
+    },
+    "b2_app_key": {
+      "type": "string",
+      "title": "Backblaze application key",
+      "description": "The secret half of the Backblaze key (shown once when you make it).",
+      "sensitive": true,
+      "required": false
+    },
+    "cloud_enc_password": {
+      "type": "string",
+      "title": "Cloud backup encryption password",
+      "description": "Encrypts the backup before it leaves the NAS. Long and random; keep a copy in a safe place: without it the backup can't be read.",
+      "sensitive": true,
+      "required": false
+    },
+    "cloud_enc_salt": {
+      "type": "string",
+      "title": "Cloud backup encryption salt",
+      "description": "A second long random value for the encryption. Keep a copy with the password.",
+      "sensitive": true,
       "required": false
     },
     "host2_codename": {
