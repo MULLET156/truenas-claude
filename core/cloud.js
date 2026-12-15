@@ -41,6 +41,7 @@ function scrub(value, secrets) {
   return fix(value);
 }
 
+const normFolderOut = (f) => String(f || "").replace(/^\/+|\/+$/g, "");
 const cron = (c) => (c && typeof c === "object" ? ["minute", "hour", "dom", "month", "dow"].map((k) => String(c[k] ?? "*")).join(" ") : undefined);
 
 /** "HH:MM daily" | "HH:MM" | 5-field cron -> TrueNAS schedule. */
@@ -85,6 +86,7 @@ function plainError(err) {
   const t = first.replace(/^\[E[A-Z]+\]\s*/, "").slice(0, 300);
   if (/401|unauthori[sz]ed|bad_auth_token|invalid.*key/i.test(err)) return `Backblaze refused the key (${t}). Check the key in the Backblaze site and the credential in TrueNAS.`;
   if (/bucket.*not.*found|no such bucket|404/i.test(err)) return `The bucket wasn't found (${t}).`;
+  if (/failed to authenticate decrypted block|bad password|cipher|decrypt/i.test(err)) return "The files at Backblaze couldn't be decrypted: the encryption password or salt in the extension settings doesn't match the one this task was set up with.";
   if (/locked/i.test(err)) return "The dataset is locked (encrypted and not unlocked), so nothing could be read.";
   if (/no such host|timeout|connection refused|network is unreachable|dial tcp/i.test(err)) return `The NAS couldn't reach Backblaze (${t}). Check its internet connection and DNS.`;
   return t;
@@ -220,6 +222,32 @@ function cloudTools(nas, { allowChanges = false, allowRiskyChanges = false, secr
     if (!c) throw new NasError(`There's no cloud credential named "${name}". Credentials: ${all.map((x) => x.name).join(", ") || "none"}.`, { code: "ENOENT" });
     return c;
   }
+  const normFolder = (f) => String(f || "").replace(/^\/+|\/+$/g, "");
+  /** Two folders in one bucket overlap if one holds the other (the bucket root holds everything). */
+  const overlaps = (a, b) => {
+    const x = normFolder(a);
+    const y = normFolder(b);
+    return x === y || x === "" || y === "" || y.startsWith(x + "/") || x.startsWith(y + "/");
+  };
+  /** Refuse a task whose bucket folder overlaps another upload task's: a SYNC would delete the other's files. */
+  async function mustNotOverlap(bucket, folder, exceptId) {
+    const other = (await tasks()).find((x) => x.id !== exceptId && x.direction === "PUSH" && x.attributes && x.attributes.bucket === bucket && overlaps(x.attributes.folder, folder));
+    if (other) {
+      const of = normFolder(other.attributes.folder) || "the whole bucket (its root)";
+      throw new NasError(`Task ${other.id} (${other.description || other.path}) already uploads to ${of} in bucket ${bucket}, which overlaps folder "${normFolder(folder) || "/"}". A SYNC task deletes whatever in its folder isn't on the NAS, so the two would delete each other's files. Use a different bucket (best) or a folder that doesn't overlap. Nothing was changed.`, { code: "EEXIST" });
+    }
+  }
+
+  /** How many entries a bucket folder holds (names never leave this function); 0 if it doesn't exist. */
+  async function remoteFolderCount(credId, bucket, folder) {
+    try {
+      const rows = await nas.call("cloudsync.list_directory", [{ credentials: credId, attributes: { bucket, folder: String(folder || "") }, args: "" }], INV);
+      return Array.isArray(rows) ? rows.length : 0;
+    } catch (e) {
+      if (/not found|doesn.t exist|does not exist|directory not found/i.test(e.message)) return 0;
+      throw new NasError(`Couldn't check whether that bucket folder is empty: ${plainError(e.message)}`, { code: e.code || "EFAULT" });
+    }
+  }
   async function datasetIds() {
     return ((await nas.call("pool.dataset.query", [[], { extra: { flat: true, retrieve_children: false, properties: ["mountpoint"] } }])) || []).map((d) => d.id);
   }
@@ -229,7 +257,7 @@ function cloudTools(nas, { allowChanges = false, allowRiskyChanges = false, secr
     return s;
   };
 
-  function taskFields(a, { creating }) {
+  function taskFields(a, { creating, cur = null }) {
     const t = {};
     if (a.description !== undefined) {
       need(typeof a.description === "string" && a.description.length <= 120, "description: up to 120 characters.");
@@ -265,7 +293,9 @@ function cloudTools(nas, { allowChanges = false, allowRiskyChanges = false, secr
     if (a.encryption === false) {
       if (!allowRiskyChanges) throw new NasError('Turning encryption off is refused: this NAS holds patient data. It needs "Allow risky changes" in the extension settings.', { code: "RISKY_OFF" });
       Object.assign(t, { encryption: false, filename_encryption: false });
-    } else if (creating || a.encryption === true) Object.assign(t, encryptionFields());
+    } else if (creating || (a.encryption === true && !(cur && cur.encryption))) Object.assign(t, encryptionFields());
+    // Already encrypted: keep its own password and salt. Sending new ones would make the files
+    // already at Backblaze unreadable with the task's settings.
     return t;
   }
 
@@ -285,6 +315,9 @@ function cloudTools(nas, { allowChanges = false, allowRiskyChanges = false, secr
         for (const t of list) {
           if (t.direction === "PUSH" && !t.encryption) notes.push(`Task ${t.id} (${t.description || t.local_path}) uploads WITHOUT encryption.`);
           if (t.direction === "PUSH" && t.enabled && t.last_run && t.last_run.state === "FAILED") notes.push(`Task ${t.id}'s last run failed: ${t.last_run.error || "no reason given"}`);
+          if (t.direction === "PUSH" && t.mode === "SYNC" && !normFolderOut(t.folder)) notes.push(`Task ${t.id} syncs to the root of bucket ${t.bucket}: it deletes anything else in that bucket, so no other task can share it.`);
+          for (const ex of t.excludes || []) if (!/[*?\/]/.test(ex)) notes.push(`Task ${t.id}'s exclude "${ex}" only matches a file named exactly "${ex}". To leave out every file ending in ${ex}, the pattern is "*${ex}".`);
+          if (t.direction === "PUSH" && t.encryption) notes.push(`Task ${t.id} is encrypted with its own password and salt. A restore test uses the ones in the extension settings, so they must be the same as this task's.`);
           if (t.has_scripts) notes.push(`Task ${t.id} runs scripts before or after (set in the TrueNAS page).`);
         }
         return { tasks: list, ...(notes.length ? { notes } : {}) };
@@ -384,6 +417,12 @@ function cloudTools(nas, { allowChanges = false, allowRiskyChanges = false, secr
         const path = t.path;
         const existing = (await tasks()).find((x) => x.direction === "PUSH" && x.path === path && x.attributes && x.attributes.bucket === a.bucket && x.attributes.folder === a.folder);
         if (existing) throw new NasError(`Task ${existing.id} already backs up ${path} to ${a.bucket}/${a.folder}. Change it with nas_cloud_backup_update instead. Nothing was changed.`, { code: "EEXIST" });
+        await mustNotOverlap(a.bucket, a.folder, null);
+        // An existing bucket folder (an earlier backup) must not be mixed with or overwritten by a new task.
+        const folderItems = await remoteFolderCount(cred.id, a.bucket, a.folder);
+        if (folderItems > 0) {
+          throw new NasError(`Folder "${a.folder}" in bucket ${a.bucket} already holds ${folderItems} item(s), probably an earlier backup. A new task there would mix with it (and SYNC would delete what it doesn't have). Pick a new folder name, or change the existing task with nas_cloud_backup_update. Nothing was changed.`, { code: "EEXIST" });
+        }
         const poolRoot = /^\/mnt\/[^/]+$/.test(path);
         const task = {
           description: t.description || `${path} to ${a.bucket}/${a.folder}`,
@@ -435,9 +474,17 @@ function cloudTools(nas, { allowChanges = false, allowRiskyChanges = false, secr
         changesOff();
         const cur = await mustTask(a.task_id);
         if (cur.direction !== "PUSH") throw new NasError(`Task ${cur.id} is a download (PULL) task; the connector only changes backups.`, { code: "NOT_ALLOWED" });
-        const t = taskFields(a, { creating: false });
+        const t = taskFields(a, { creating: false, cur });
         if (a.credential !== undefined) t.credentials = (await mustCredential(a.credential)).id;
         if (a.bucket !== undefined || a.folder !== undefined) t.attributes = { ...(cur.attributes || {}), ...(a.bucket !== undefined ? { bucket: a.bucket } : {}), ...(a.folder !== undefined ? { folder: a.folder } : {}) };
+        if (t.attributes) await mustNotOverlap(t.attributes.bucket, t.attributes.folder, cur.id);
+        if (a.encryption === true && !cur.encryption) {
+          const attrs = t.attributes || cur.attributes || {};
+          const n = await remoteFolderCount((t.credentials || (cur.credentials || {}).id), attrs.bucket, attrs.folder);
+          if (n > 0) {
+            throw new NasError(`Bucket folder "${normFolder(attrs.folder) || "/"}" in ${attrs.bucket} already holds ${n} unencrypted item(s) from this task. Turning encryption on there would leave the old plain files mixed with encrypted ones. Make a new encrypted task in a new bucket (or an empty folder) instead, check it with a restore test, then turn this one off. Nothing was changed.`, { code: "EEXIST" });
+          }
+        }
         const changed = Object.keys(t);
         need(changed.length, "Nothing to change: give at least one setting.");
         await nas.call("cloudsync.update", [cur.id, t]);

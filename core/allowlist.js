@@ -65,6 +65,7 @@ const INVENTORY = new Set([
   // Cloud backup (core/cloud.js): rows hold keys and encryption passwords; only safe fields come out.
   "cloudsync.credentials.query",
   "cloudsync.list_buckets", // TrueNAS needs CLOUD_SYNC_WRITE for this, though it changes nothing
+  "cloudsync.list_directory", // only to count what a bucket folder already holds (CLOUD_SYNC_WRITE)
   "filesystem.listdir", // counting only (file count, total size) for the restore test; names never leave cloud.js
 ]);
 
@@ -111,6 +112,7 @@ const ROLE_FOR = {
   "cloudsync.query": "CLOUD_SYNC_READ",
   "cloudsync.credentials.query": "CLOUD_SYNC_READ",
   "cloudsync.list_buckets": "CLOUD_SYNC_WRITE",
+  "cloudsync.list_directory": "CLOUD_SYNC_WRITE",
   "cloudsync.credentials.create": "CLOUD_SYNC_WRITE",
   "cloudsync.create": "CLOUD_SYNC_WRITE",
   "cloudsync.update": "CLOUD_SYNC_WRITE",

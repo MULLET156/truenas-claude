@@ -466,6 +466,12 @@ async function startFakeTrueNAS(opts = {}) {
       if (!c) return { error: callError("ENOENT", "credential not found") };
       return { result: [{ Name: "tdc-backup", Path: "tdc-backup", IsDir: true, IsBucket: true }, { Name: "tdc-other", Path: "tdc-other", IsDir: true, IsBucket: true }] };
     },
+    "cloudsync.list_directory": ([data]) => {
+      const key = `${data.attributes.bucket}/${String(data.attributes.folder).replace(/^\/+/, "")}`;
+      const n = (opts.remoteFolders || { "tdc-backup/office": 5 })[key];
+      if (n === undefined) return { error: callError("EFAULT", "directory not found") };
+      return { result: Array.from({ length: n }, (_, i) => ({ Name: `enc${i}`, IsDir: false, Size: 10 })) };
+    },
     "cloudsync.credentials.create": ([data]) => {
       if (!data || !data.provider || data.provider.type !== "B2" || !data.provider.account || !data.provider.key) return { error: callError("EINVAL", "provider: invalid") };
       if (data.provider.key === "bad-key") return { error: callError("EINVAL", "B2 says: 401 unauthorized bad_auth_token " + data.provider.key) };
