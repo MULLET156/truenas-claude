@@ -2,6 +2,9 @@
 /**
  * A fake TrueNAS for tests: a TLS WebSocket server that speaks the JSON-RPC 2.0 API
  * (/api/current) closely enough for the connector. Made-up data only.
+ *
+ * opts.legacy: play an older SCALE (22.12) instead: only /websocket with the legacy
+ * protocol ({"msg":"connect"}, {"msg":"method"}), apps on Kubernetes (chart.release.query).
  */
 
 const tls = require("node:tls");
@@ -125,7 +128,7 @@ function suiteLogs(nowMs) {
 
 const p = (bytes) => ({ parsed: bytes, rawvalue: String(bytes), value: `${bytes}B`, source: "NONE" });
 // A dataset's ZFS properties; pool.dataset.query turns only the requested ones into fields (see datasetRow).
-const ds = (id, used, { encryptionRoot = null, keyLoaded = true } = {}) => ({
+const ds = (id, used, { encryptionRoot = null, keyLoaded = true, compression = "LZ4" } = {}) => ({
   id,
   type: "FILESYSTEM",
   name: id,
@@ -138,6 +141,7 @@ const ds = (id, used, { encryptionRoot = null, keyLoaded = true } = {}) => ({
     refquota: p(0),
     compressratio: { parsed: 1.5, rawvalue: "1.50", value: "1.50x", source: "NONE" },
     mountpoint: `/mnt/${id}`,
+    compression,
     encryption: encryptionRoot ? "aes-256-gcm" : "off",
     encryptionroot: encryptionRoot,
     keystatus: encryptionRoot ? (keyLoaded ? "available" : "unavailable") : null,
@@ -158,6 +162,8 @@ function datasetRow(d, properties) {
   if (want("encryptionroot")) row.encryption_root = d.zfs.encryptionroot;
   if (want("keystatus")) row.key_loaded = d.zfs.keystatus === "available";
   if (want("keyformat")) row.key_format = { value: d.zfs.keyformat.toUpperCase() };
+  if (want("compression")) row.compression = { value: d.zfs.compression || "LZ4", rawvalue: (d.zfs.compression || "lz4").toLowerCase() };
+  if (want("recordsize")) row.recordsize = { value: "128K", rawvalue: "131072" };
   if ("encrypted" in row && "key_loaded" in row) row.locked = row.encrypted && !row.key_loaded;
   return row;
 }
@@ -278,7 +284,7 @@ async function startFakeTrueNAS(opts = {}) {
         { uuid: "a3", level: "WARNING", formatted: "Old dismissed", klass: "Y", dismissed: true, datetime: { $date: 1763000000000 } },
       ],
     }),
-    "pool.query": () => ({ result: [{ id: 1, name: "TDCPOOL", guid: "1", status: "ONLINE", path: "/mnt/TDCPOOL", healthy: true, warning: false, status_code: "OK", status_detail: null, size: 4e12, allocated: 1e12, free: 3e12, scan: { function: "SCRUB", state: "FINISHED", end_time: { $date: 1764000000000 }, errors: 0 } }] }),
+    "pool.query": () => ({ result: [{ id: 1, name: "TDCPOOL", guid: "1", status: "ONLINE", path: "/mnt/TDCPOOL", healthy: true, warning: false, status_code: "OK", status_detail: null, size: 4e12, allocated: 1e12, free: 3e12, scan: { function: "SCRUB", state: "FINISHED", end_time: { $date: 1764000000000 }, errors: 0 }, topology: { data: [{ type: "MIRROR", status: "ONLINE", children: [{ type: "DISK", disk: "sda", status: "ONLINE" }, { type: "DISK", disk: "sdb", status: "ONLINE" }] }], log: [], cache: [], spare: [], special: [], dedup: [] } }] }),
     "pool.dataset.query": ([filters = [], options = {}]) => ({ result: filterRows(state.datasets, filters).map((d) => datasetRow(d, options.extra && options.extra.properties)) }),
     "pool.dataset.create": ([data]) => {
       if (data.share_type !== "APPS") return { error: callError("EINVAL", "expected APPS preset in tests") };
@@ -404,6 +410,63 @@ async function startFakeTrueNAS(opts = {}) {
     "core.unsubscribe": () => ({ result: null }),
   };
 
+  // ---- inventory reads (nas_inventory). Rows carry made-up secrets that must never come out.
+  const FAKE_HASH = "$6$" + "Hh1".repeat(15);
+  const FAKE_PEM = "-----BEGIN PRIVATE KEY-----\nFAKEFAKEFAKE\n-----END PRIVATE KEY-----";
+  Object.assign(handlers, {
+    "system.general.config": () => ({ result: { timezone: "America/Los_Angeles", language: "en", kbdmap: "us", ui_httpsport: 443, ui_port: 80, ui_httpsredirect: true, ui_certificate: { id: 1, privatekey: FAKE_PEM } } }),
+    "disk.query": () => ({ result: [{ name: "sda", serial: "FAKE0001", model: "Test HDD", size: 4e12, type: "HDD", rotationrate: 7200, pool: "TDCPOOL" }, { name: "sdb", serial: "FAKE0002", model: "Test HDD", size: 4e12, type: "HDD", rotationrate: 7200, pool: "TDCPOOL" }] }),
+    "docker.config": () => ({ result: { pool: "TDCPOOL", nvidia: false, address_pools: [] } }),
+    "user.query": ([filters = []]) => ({
+      result: filterRows(
+        [
+          { id: 1, uid: 0, username: "root", builtin: true, unixhash: FAKE_HASH },
+          { id: 70, uid: 3000, username: "claude", full_name: "Claude", builtin: false, group: { bsdgrp_group: "claude" }, groups: [40], home: "/var/empty", shell: "/usr/sbin/nologin", locked: false, smb: false, password_disabled: true, unixhash: "*", smbhash: "*", sshpubkey: null, email: "nobody@example.invalid" },
+          { id: 71, uid: 3001, username: "frontdesk", full_name: "Front Desk", builtin: false, group: { bsdgrp_group: "staff" }, groups: [41], home: "/mnt/TDCPOOL/home/frontdesk", shell: "/usr/bin/bash", locked: false, smb: true, password_disabled: false, unixhash: FAKE_HASH, smbhash: "AABBCCDDEEFF00112233445566778899", sshpubkey: "ssh-ed25519 AAAAFAKEFAKE frontdesk", email: "frontdesk@example.invalid" },
+        ],
+        filters
+      ),
+    }),
+    "group.query": ([filters = []]) => ({ result: filterRows([{ id: 1, gid: 0, name: "root", group: "root", builtin: true, users: [1] }, { id: 41, gid: 3100, name: "staff", group: "staff", builtin: false, smb: true, sudo_commands: [], users: [71] }], filters) }),
+    "filesystem.getacl": ([path]) =>
+      path.endsWith("/APPS")
+        ? { result: { path, acltype: "NFS4", trivial: false, uid: 0, gid: 0, user: "root", group: "root", acl: [{ tag: "owner@", id: null, who: "root", type: "ALLOW", perms: { BASIC: "FULL_CONTROL" }, flags: { BASIC: "INHERIT" } }, { tag: "GROUP", id: 3100, who: "staff", type: "ALLOW", perms: { BASIC: "MODIFY" }, flags: { BASIC: "INHERIT" } }] } }
+        : { result: { path, acltype: "POSIX1E", trivial: true, uid: 568, gid: 568, user: "apps", group: "apps", acl: [] } },
+    "sharing.smb.query": () => ({ result: [{ id: 1, name: "office", path: "/mnt/TDCPOOL/office", enabled: true, purpose: "DEFAULT_SHARE", comment: "", ro: false, browsable: true, guestok: false, auxsmbconf: "password server = hunter2" }] }),
+    "smb.config": () => ({ result: { netbiosname: "TDCTRUENAS", workgroup: "WORKGROUP", description: "", enable_smb1: !!opts.legacy, guest: "nobody", bindip: [] } }),
+    "sharing.nfs.query": () => ({ result: [] }),
+    "nfs.config": () => ({ result: { servers: 4, protocols: ["NFSV3", "NFSV4"] } }),
+    "service.query": () => ({ result: [{ service: "cifs", enable: true, state: "RUNNING" }, { service: "ssh", enable: false, state: "STOPPED" }, { service: "ups", enable: true, state: "RUNNING" }] }),
+    "ups.config": () => ({ result: { mode: "MASTER", identifier: "ups", driver: "usbhid-ups", port: "auto", monuser: "upsmon", monpwd: "FakeUpsPassword123", shutdown: "BATT", shutdowntimer: 30 } }),
+    "pool.scrub.query": () => ({ result: [] }),
+    "smart.test.query": () => ({ result: [{ id: 1, type: "SHORT", desc: "weekly", all_disks: true, disks: [], schedule: { hour: "3", dom: "*", month: "*", dow: "0" } }] }),
+    "cloudsync.query": () => ({ result: [{ id: 1, description: "to cloud", direction: "PUSH", transfer_mode: "SYNC", path: "/mnt/TDCPOOL/office", enabled: true, attributes: { bucket: "tdc-backup", folder: "/office" }, credentials: { id: 1, name: "b2", provider: "B2", attributes: { account: "fakeaccount", key: "K00" + "x".repeat(28) } }, encryption: true, encryption_password: "FakeCloudPass1", schedule: { minute: "0", hour: "2", dom: "*", month: "*", dow: "*" } }] }),
+    "rsynctask.query": () => ({ result: [] }),
+    "cronjob.query": () => ({ result: [{ id: 1, description: "nightly", user: "root", enabled: true, command: "curl -H 'Authorization: Bearer FAKEFAKEFAKEFAKE' https://example.invalid", schedule: { minute: "0", hour: "1", dom: "*", month: "*", dow: "*" } }] }),
+    "certificate.query": () => ({ result: [{ id: 1, name: "truenas_default", common: "localhost", san: ["DNS:localhost"], issuer: "external", from: "Mon Jan 1 2026", until: "Wed Jan 1 2027", privatekey: FAKE_PEM, certificate: "-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----" }] }),
+    "network.configuration.config": () => ({ result: { hostname: "tdctruenas", domain: "local", nameserver1: "192.168.1.1", ipv4gateway: "192.168.1.1", httpproxy: "" } }),
+    "interface.query": () => ({ result: [{ name: "eno1", type: "PHYSICAL", ipv4_dhcp: false, mtu: 1500, aliases: [{ type: "INET", address: "192.168.1.200", netmask: 24 }] }] }),
+  });
+  if (opts.legacy) {
+    // SCALE 22.12: no Docker apps, apps on Kubernetes, an ix-applications dataset.
+    delete handlers["app.query"];
+    delete handlers["docker.config"];
+    delete handlers["auth.login_ex"];
+    handlers["system.version"] = () => ({ result: "TrueNAS-SCALE-22.12.4.2" });
+    handlers["system.info"] = () => ({ result: { version: "TrueNAS-SCALE-22.12.4.2", hostname: "homenas", physmem: 17179869184, model: "Old CPU", cores: 4, timezone: "America/Los_Angeles" } });
+    handlers["pool.query"] = () => ({ result: [{ id: 1, name: "tank", status: "ONLINE", healthy: true, size: 8e12, allocated: 7e12, free: 1e12, topology: { data: [{ type: "STRIPE", status: "ONLINE", children: [], disk: "sda" }].map((v) => ({ ...v, type: "DISK" })), log: [], cache: [], spare: [], special: [], dedup: [] }, scan: { function: "SCRUB", state: "FINISHED", errors: 0 } }] });
+    state.datasets = [ds("tank", 7e12), ds("tank/media", 6e12, { compression: "OFF" }), ds("tank/ix-applications", 1e9), ds("tank/ix-applications/releases/plex", 1e8), ds("tank/backups", 1e11)];
+    state.snapshotTasks = [];
+    state.replications = [];
+    handlers["cloudsync.query"] = () => ({ result: [] });
+    handlers["kubernetes.config"] = () => ({ result: { pool: "tank", cluster_cidr: "172.16.0.0/16" } });
+    handlers["chart.release.query"] = () => ({
+      result: [
+        { id: "plex", name: "plex", status: "ACTIVE", catalog: "TRUENAS", catalog_train: "charts", human_version: "1.32_1.7.6", chart_metadata: { name: "plex", version: "1.7.6", description: "Plex" }, update_available: true, config: { image: { repository: "plexinc/pms-docker", tag: "1.32" }, plexConfig: { claimToken: "claim-FAKEFAKEFAKEFAKE" }, environmentVariables: [{ name: "PASS", value: "/mnt/secret" }], persistence: { media: { hostPath: "/mnt/tank/media", mountPath: "/media" }, config: { type: "ixVolume" } }, plexNetwork: { webPort: 32400 } } },
+      ],
+    });
+  }
+
   const sockets = new Set();
   const server = tls.createServer({ key: cert.key, cert: cert.cert }, (sock) => {
     state.connections++;
@@ -421,7 +484,7 @@ async function startFakeTrueNAS(opts = {}) {
         const head = buf.subarray(0, end).toString("latin1");
         buf = buf.subarray(end + 4);
         const key = /sec-websocket-key:\s*(\S+)/i.exec(head);
-        if (!/^GET \/api\/current HTTP\/1\.1/.test(head) || !key) {
+        if (!(opts.legacy ? /^GET \/websocket HTTP\/1\.1/ : /^GET \/api\/current HTTP\/1\.1/).test(head) || !key) {
           sock.end("HTTP/1.1 404 Not Found\r\n\r\n");
           return;
         }
@@ -440,6 +503,31 @@ async function startFakeTrueNAS(opts = {}) {
         }
         if (f.opcode !== 0x1) continue;
         const msg = JSON.parse(f.payload.toString("utf8"));
+        if (opts.legacy) {
+          // Legacy protocol: connect first, then {"msg":"method"} calls answered with {"msg":"result"}.
+          if (msg.msg === "connect") {
+            sess.connected = msg.version === "1";
+            sess.send(sess.connected ? { msg: "connected", session: "fake-session" } : { msg: "failed", version: "1" });
+            continue;
+          }
+          if (msg.msg !== "method" || !sess.connected || msg.jsonrpc) {
+            sock.end();
+            return;
+          }
+          const { id, method, params = [] } = msg;
+          state.calls.push({ method, params, authed: sess.authed });
+          let out;
+          const legacyErr = (errname, reason, type = null, extra = null) => ({ error: { error: 22, errname, type, reason, trace: null, extra } });
+          if (state.deny.has(method)) out = legacyErr("EACCES", "Not authorized");
+          else if (!handlers[method]) out = legacyErr("ENOMETHOD", `Method ${method} not found`);
+          else if (!sess.authed && !method.startsWith("auth.login")) out = legacyErr("ENOTAUTHENTICATED", "Not authenticated");
+          else {
+            const r = handlers[method](params, sess);
+            out = r.error ? legacyErr(r.error.data && r.error.data.errname, r.error.data ? r.error.data.reason : r.error.message, r.error.code === -32602 ? "VALIDATION" : null) : { result: r.result };
+          }
+          sess.send({ id, msg: "result", ...out });
+          continue;
+        }
         const { id, method, params = [] } = msg;
         state.calls.push({ method, params, authed: sess.authed });
         let out;

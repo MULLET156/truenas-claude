@@ -182,7 +182,10 @@ function connectWebSocket({ host, port = 443, path = "/api/current", fingerprint
         const lines = head.subarray(0, end).toString("latin1").split("\r\n");
         const status = /^HTTP\/1\.1 (\d{3})/.exec(lines[0]);
         if (!status || status[1] !== "101") {
-          return finish(new Error(`The NAS refused the WebSocket connection (${lines[0] || "no status"}). Is ${path} the right API address?`));
+          const e = new Error(`The NAS refused the WebSocket connection (${lines[0] || "no status"}). Is ${path} the right API address?`);
+          e.code = "WS_REFUSED";
+          e.httpStatus = status ? Number(status[1]) : 0;
+          return finish(e);
         }
         const headers = {};
         for (const l of lines.slice(1)) {

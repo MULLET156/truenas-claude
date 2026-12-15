@@ -99,7 +99,7 @@ function zip(entries) {
 // ------------------------------------------------------------------ build
 
 const read = (p) => fs.readFileSync(path.join(ROOT, p));
-const CORE = ["allowlist.js", "hosts.js", "logs.js", "mcp-stdio.js", "redact.js", "tools.js", "truenas.js", "update-check.js", "wsclient.js"];
+const CORE = ["allowlist.js", "hosts.js", "inventory.js", "logs.js", "mcp-stdio.js", "redact.js", "tools.js", "truenas.js", "update-check.js", "wsclient.js"];
 const { tar } = require("../extension/server/tar");
 
 function buildExtension() {

@@ -4,7 +4,9 @@
  * against this list (core/truenas.js), so a bug in a tool can't reach anything else.
  *
  * There is deliberately no "call any method" tool, and nothing here reads, copies or
- * lists files inside datasets (no filesystem.* methods at all).
+ * lists files inside datasets. The one filesystem.* method is filesystem.getacl, which
+ * reads the permissions (owner, group, ACL entries) of a dataset's own folder, never its
+ * files; it's used only by nas_inventory, only for dataset mountpoints under /mnt.
  */
 
 /** Signing in. */
@@ -38,6 +40,29 @@ const REPLICATION_SAFE_FIELDS = ["id", "name", "direction", "transport", "source
  * and only their id and name. Their other fields hold host keys and point at private keys.
  */
 const KEYCHAIN_SAFE_FIELDS = ["id", "name"];
+
+/**
+ * Inventory-only reads: used ONLY inside nas_inventory (the client refuses them otherwise),
+ * which keeps a fixed list of safe fields from each row and drops everything else, because
+ * these rows also hold secrets: password hashes and SSH keys (user), cloud credentials
+ * (cloudsync), private keys (certificate), the UPS password (ups.config), app settings
+ * (chart.release config: only /mnt paths, ports and the image are kept), commands (cronjob).
+ * Checked against TrueNAS 22.12, 24.10, 25.10 and 27.0.1.
+ */
+const INVENTORY = new Set([
+  "user.query",
+  "group.query",
+  "filesystem.getacl", // a dataset folder's permissions only, never file contents (checked in truenas.js)
+  "smb.config",
+  "nfs.config",
+  "cloudsync.query",
+  "rsynctask.query",
+  "cronjob.query",
+  "certificate.query",
+  "ups.config",
+  "chart.release.query", // SCALE 22.12 – 24.04 apps (Kubernetes)
+  "kubernetes.config", // SCALE 22.12 – 24.04 apps pool
+]);
 
 /** Changes: refused unless "Allow changes" is on. */
 const CHANGE = new Set([
@@ -116,14 +141,15 @@ function isGenericReadable(method) {
   return QUERY_NAMESPACES.has(namespace) && QUERY_SUFFIXES.includes(verb);
 }
 
-/** -> "login" | "read" | "change" | null (not allowed at all) */
+/** -> "login" | "read" | "inventory" | "change" | null (not allowed at all) */
 function classify(method) {
   if (NEVER.has(method)) return null;
   if (LOGIN.has(method)) return "login";
   if (READ.has(method)) return "read";
+  if (INVENTORY.has(method)) return "inventory";
   if (CHANGE.has(method)) return "change";
   if (isGenericReadable(method)) return "read";
   return null;
 }
 
-module.exports = { KEYCHAIN_SAFE_FIELDS, ROLE_FOR, REPLICATION_SAFE_FIELDS, classify, isGenericReadable, splitMethod, READ, CHANGE, LOGIN, QUERY_NAMESPACES, QUERY_SUFFIXES, NEVER };
+module.exports = { INVENTORY, KEYCHAIN_SAFE_FIELDS, ROLE_FOR, REPLICATION_SAFE_FIELDS, classify, isGenericReadable, splitMethod, READ, CHANGE, LOGIN, QUERY_NAMESPACES, QUERY_SUFFIXES, NEVER };

@@ -6,13 +6,28 @@
  * - Change methods are refused unless "Allow changes" is on.
  * - The API key is sent only after the certificate pin matched, and never logged.
  *
- * Signing in (TrueNAS 25.10): auth.login_ex with mechanism API_KEY_PLAIN (needs the
- * user name) is the current way; auth.login_with_api_key still works but is due to be
- * removed in TrueNAS 27, so it's only a fallback.
+ * Signing in (TrueNAS 25.04 and newer, checked up to 27.0.1 / api v27_0_0): auth.login_ex
+ * with mechanism API_KEY_PLAIN (needs the user name). auth.login_with_api_key is the fallback.
+ *
+ * Older TrueNAS (SCALE 22.12 – 24.10) has no /api/current, only the legacy /websocket
+ * protocol ({"msg":"connect"} handshake, {"msg":"method"} calls). When /api/current is
+ * refused the client switches to it automatically, and then it is READ-ONLY: every change
+ * is refused, whatever the settings say. It exists to read an old NAS before it's rebuilt.
  */
 
 const { connectWebSocket, normalizeFingerprint, PinError, explainConnectError } = require("./wsclient");
 const { classify, REPLICATION_SAFE_FIELDS, KEYCHAIN_SAFE_FIELDS, ROLE_FOR } = require("./allowlist");
+
+const MODERN_PATH = "/api/current";
+const LEGACY_PATH = "/websocket";
+
+/** A legacy-protocol error ({error, errname, type, reason, extra}) in JSON-RPC 2.0 shape, for explain(). */
+function fromLegacyError(e) {
+  e = e || {};
+  const errname = e.errname || "";
+  const code = errname === "ENOMETHOD" || /method .* not found|no such method/i.test(String(e.reason || "")) ? -32601 : e.type === "VALIDATION" ? -32602 : -32001;
+  return { code, message: e.reason || "error", data: { errname: errname === "ENOMETHOD" ? "" : errname, reason: e.reason, extra: e.extra } };
+}
 
 class NasError extends Error {
   constructor(message, extra = {}) {
@@ -74,7 +89,9 @@ function createClient({
   let nextId = 1;
   const pending = new Map(); // id -> { resolve, reject, timer, method }
   const listeners = new Set(); // (method, params) => void for notifications
-  let session = null; // { auth_method, fingerprint, cert }
+  let session = null; // { auth_method, api, fingerprint, cert }
+  let legacy = false; // the old /websocket protocol (SCALE 22.12 – 24.10): read-only
+  let handshake = null; // legacy: { resolve, reject } while waiting for "connected"
 
   function settingsProblem() {
     if (!host) return "The NAS address is empty in the extension settings.";
@@ -90,15 +107,38 @@ function createClient({
     } catch {
       return;
     }
-    if (msg && msg.id !== undefined && msg.id !== null && pending.has(msg.id)) {
-      const p = pending.get(msg.id);
-      pending.delete(msg.id);
+    if (!msg || typeof msg !== "object") return;
+    if (legacy) {
+      if (msg.msg === "connected" || msg.msg === "failed") {
+        if (handshake) handshake[msg.msg === "connected" ? "resolve" : "reject"](msg);
+        return;
+      }
+      if (msg.msg === "ping") {
+        try {
+          conn.send(JSON.stringify({ msg: "pong", id: msg.id }));
+        } catch {
+          /* closing */
+        }
+        return;
+      }
+      if (msg.msg === "result" && pending.has(String(msg.id))) {
+        const p = pending.get(String(msg.id));
+        pending.delete(String(msg.id));
+        clearTimeout(p.timer);
+        if (msg.error) p.reject(explain(p.method, fromLegacyError(msg.error)));
+        else p.resolve(msg.result);
+      }
+      return; // legacy events aren't used
+    }
+    if (msg.id !== undefined && msg.id !== null && pending.has(String(msg.id))) {
+      const p = pending.get(String(msg.id));
+      pending.delete(String(msg.id));
       clearTimeout(p.timer);
       if (msg.error) p.reject(explain(p.method, msg.error));
       else p.resolve(msg.result);
       return;
     }
-    if (msg && msg.method) for (const l of listeners) l(msg.method, msg.params);
+    if (msg.method) for (const l of listeners) l(msg.method, msg.params);
   }
 
   function dropConnection(reason) {
@@ -124,22 +164,23 @@ function createClient({
     const id = nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        pending.delete(id);
+        pending.delete(String(id));
         reject(new NasError(`The NAS didn't answer ${method} within ${Math.round(timeout / 1000)} s.`));
       }, timeout);
-      pending.set(id, { resolve, reject, timer, method });
-      conn.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+      pending.set(String(id), { resolve, reject, timer, method });
+      conn.send(JSON.stringify(legacy ? { id: String(id), msg: "method", method, params } : { jsonrpc: "2.0", id, method, params }));
     });
   }
 
   async function login() {
-    if (username) {
+    if (username && !legacy) {
       try {
         // JSON-RPC params are positional: params[0] IS login_data (AuthLoginExArgs, api/v25_10_5/auth.py).
         const r = await rawCall("auth.login_ex", [{ mechanism: "API_KEY_PLAIN", username, api_key: apiKey, login_options: { user_info: false } }]);
         const type = r && r.response_type;
         if (type === "SUCCESS") return "auth.login_ex";
         if (type === "EXPIRED") throw new NasError("TrueNAS says the API key has expired. Make a new one (user menu → My API Keys) and put it in the extension settings.", { code: "EXPIRED" });
+        if (type === "DENIED") throw new NasError("TrueNAS refused the sign-in for this user (DENIED). Check that the Claude user isn't locked or disabled and that its API key is allowed.", { code: "AUTH_ERR" });
         if (type === "OTP_REQUIRED") throw new NasError("TrueNAS wants a two-factor code for this user. Use a separate Claude user without two-factor for API keys.", { code: "OTP_REQUIRED" });
         throw new NasError("TrueNAS didn't accept the API key and user name. Check both in the extension settings (the user name is the TrueNAS user the key belongs to).", { code: "AUTH_ERR" });
       } catch (e) {
@@ -160,11 +201,37 @@ function createClient({
     if (problem) throw new NasError(problem, { code: "SETTINGS" });
     connecting = (async () => {
       let c;
-      try {
-        c = await connect({ host, port, path, fingerprint: pin, timeoutMs: Math.min(timeoutMs, 15000) });
-      } catch (e) {
-        if (e instanceof PinError) throw new NasError(e.message, { code: "PIN_MISMATCH", seen_fingerprint: e.fingerprint, seen_cert: e.cert });
-        throw new NasError(explainConnectError(e, host, port), { code: "UNREACHABLE" });
+      const open = async (p) => {
+        try {
+          return await connect({ host, port, path: p, fingerprint: pin, timeoutMs: Math.min(timeoutMs, 15000) });
+        } catch (e) {
+          if (e instanceof PinError) throw new NasError(e.message, { code: "PIN_MISMATCH", seen_fingerprint: e.fingerprint, seen_cert: e.cert });
+          if (e.code === "WS_REFUSED") throw Object.assign(new NasError(e.message, { code: "WS_REFUSED" }), { httpStatus: e.httpStatus });
+          throw new NasError(explainConnectError(e, host, port), { code: "UNREACHABLE" });
+        }
+      };
+      if (legacy) {
+        try {
+          c = await open(LEGACY_PATH);
+        } catch (e) {
+          if (e.code !== "WS_REFUSED") throw e;
+          legacy = false; // upgraded since: back to the current API
+          c = await open(path);
+        }
+      } else {
+        try {
+          c = await open(path);
+        } catch (e) {
+          // No /api/current: an older TrueNAS (SCALE 22.12 – 24.10). Use its /websocket, read-only.
+          if (e.code !== "WS_REFUSED" || path !== MODERN_PATH) throw e;
+          log(`${MODERN_PATH} refused (${e.httpStatus || "?"}); trying the older ${LEGACY_PATH} API (read-only)`);
+          try {
+            c = await open(LEGACY_PATH);
+          } catch (e2) {
+            throw e2.code === "WS_REFUSED" ? new NasError(`The NAS refused both ${MODERN_PATH} and ${LEGACY_PATH}. Is this a TrueNAS SCALE?`, { code: "WS_REFUSED" }) : e2;
+          }
+          legacy = true;
+        }
       }
       conn = c;
       c.on("message", onMessage);
@@ -173,8 +240,18 @@ function createClient({
       });
       c.on("error", (e) => log(`connection error: ${e.message}`));
       try {
+        if (legacy) {
+          await new Promise((resolve, reject) => {
+            const t = setTimeout(() => reject(new NasError("The NAS didn't answer the connect message of its older API.")), Math.min(timeoutMs, 15000));
+            handshake = {
+              resolve: () => (clearTimeout(t), resolve()),
+              reject: () => (clearTimeout(t), reject(new NasError("The NAS refused the connect message of its older API."))),
+            };
+            c.send(JSON.stringify({ msg: "connect", version: "1", support: ["1"] }));
+          }).finally(() => (handshake = null));
+        }
         const auth_method = await login();
-        session = { auth_method, fingerprint: c.info.fingerprint, cert: c.info.cert };
+        session = { auth_method, api: legacy ? `${LEGACY_PATH} (older TrueNAS: read-only)` : MODERN_PATH, legacy, fingerprint: c.info.fingerprint, cert: c.info.cert };
         return session;
       } catch (e) {
         dropConnection();
@@ -192,6 +269,16 @@ function createClient({
   async function call(method, params = [], opts = {}) {
     const kind = classify(method);
     if (!kind || kind === "login") throw new NasError(`The connector isn't allowed to call ${method}.`, { code: "NOT_ALLOWED" });
+    if (kind === "inventory" && !(opts && opts.inventory === true)) {
+      throw new NasError(`${method} is only used inside nas_inventory, which keeps just the safe fields.`, { code: "NOT_ALLOWED" });
+    }
+    if (method === "filesystem.getacl") {
+      const p = String(params[0] || "");
+      if (!/^\/mnt\/[^\0]+$/.test(p) || /(^|\/)\.\.?(\/|$)/.test(p)) throw new NasError("Permissions can only be read for a dataset's folder under /mnt.", { code: "NOT_ALLOWED" });
+    }
+    if (kind === "change" && legacy) {
+      throw new NasError("This TrueNAS is an older version (SCALE 24.10 or earlier) that the connector only reads. Make changes on it in the TrueNAS web page, or after it's upgraded.", { code: "LEGACY_READ_ONLY" });
+    }
     if (kind === "change" && !allowChanges) {
       throw new NasError('Changes are off. Turn on "Allow changes" in Claude → Settings → Extensions → TrueNAS → Configure, then try again.', { code: "CHANGES_OFF" });
     }
@@ -214,7 +301,10 @@ function createClient({
       throw new NasError("The connector may only subscribe to app logs.", { code: "NOT_ALLOWED" });
     }
     await ensure();
-    return rawCall(method, params, opts);
+    if (kind === "change" && legacy) {
+      throw new NasError("This TrueNAS is an older version (SCALE 24.10 or earlier) that the connector only reads. Make changes on it in the TrueNAS web page, or after it's upgraded.", { code: "LEGACY_READ_ONLY" });
+    }
+    return rawCall(method, params, opts && opts.timeout ? { timeout: opts.timeout } : {});
   }
 
   /**
@@ -246,6 +336,7 @@ function createClient({
    */
   async function collectEvents(event, { idleMs = 1500, maxMs = 10000, max = 2000 } = {}) {
     await ensure();
+    if (legacy) throw new NasError("Live app logs need TrueNAS 25.04 or newer; this NAS is older. Look at the logs in its web page.", { code: "LEGACY_READ_ONLY" });
     const short = event.split(":")[0];
     const got = [];
     let ident = null;
@@ -298,8 +389,9 @@ function createClient({
     collectEvents,
     ensure,
     session: () => session,
+    isLegacy: () => legacy,
     close: () => dropConnection("closed"),
   };
 }
 
-module.exports = { createClient, NasError, explain };
+module.exports = { createClient, NasError, explain, fromLegacyError };
