@@ -62,6 +62,10 @@ const INVENTORY = new Set([
   "ups.config",
   "chart.release.query", // SCALE 22.12 – 24.04 apps (Kubernetes)
   "kubernetes.config", // SCALE 22.12 – 24.04 apps pool
+  // Cloud backup (core/cloud.js): rows hold keys and encryption passwords; only safe fields come out.
+  "cloudsync.credentials.query",
+  "cloudsync.list_buckets", // TrueNAS needs CLOUD_SYNC_WRITE for this, though it changes nothing
+  "filesystem.listdir", // counting only (file count, total size) for the restore test; names never leave cloud.js
 ]);
 
 /** Changes: refused unless "Allow changes" is on. */
@@ -77,7 +81,17 @@ const CHANGE = new Set([
   "pool.snapshottask.update", // enable/disable, keep; existing snapshots keep their removal date
   "replication.create", // push over an SSH connection Ryan made; never keys
   "replication.run", // run one task now
+  // Cloud backup (core/cloud.js). Secrets come from the extension's settings, never from chat.
+  "cloudsync.credentials.create", // Backblaze B2 only
+  "cloudsync.create", // PUSH only, no scripts; encryption off needs "Allow risky changes"
+  "cloudsync.update", // same rules
+  "cloudsync.sync", // run a task now (or a dry run)
+  "cloudsync.sync_onetime", // restore test: PULL, COPY, into a restore-test-* dataset only
+  "pool.dataset.delete", // ONLY <pool>/restore-test-YYYY-MM-DD[-n] datasets
 ]);
+
+/** Restore-test datasets: the only datasets the connector may delete. */
+const RESTORE_TEST_DATASET = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/restore-test-\d{4}-\d{2}-\d{2}(-\d{1,3})?$/;
 
 /** The TrueNAS role each change needs, to name it when TrueNAS refuses. */
 const ROLE_FOR = {
@@ -94,6 +108,16 @@ const ROLE_FOR = {
   "replication.run": "REPLICATION_TASK_WRITE",
   "replication.query": "REPLICATION_TASK_READ",
   "keychaincredential.query": "KEYCHAIN_CREDENTIAL_READ",
+  "cloudsync.query": "CLOUD_SYNC_READ",
+  "cloudsync.credentials.query": "CLOUD_SYNC_READ",
+  "cloudsync.list_buckets": "CLOUD_SYNC_WRITE",
+  "cloudsync.credentials.create": "CLOUD_SYNC_WRITE",
+  "cloudsync.create": "CLOUD_SYNC_WRITE",
+  "cloudsync.update": "CLOUD_SYNC_WRITE",
+  "cloudsync.sync": "CLOUD_SYNC_WRITE",
+  "cloudsync.sync_onetime": "CLOUD_SYNC_WRITE",
+  "filesystem.listdir": "FILESYSTEM_ATTRS_READ",
+  "pool.dataset.delete": "DATASET_DELETE",
 };
 
 /**
@@ -152,4 +176,4 @@ function classify(method) {
   return null;
 }
 
-module.exports = { INVENTORY, KEYCHAIN_SAFE_FIELDS, ROLE_FOR, REPLICATION_SAFE_FIELDS, classify, isGenericReadable, splitMethod, READ, CHANGE, LOGIN, QUERY_NAMESPACES, QUERY_SUFFIXES, NEVER };
+module.exports = { RESTORE_TEST_DATASET, INVENTORY, KEYCHAIN_SAFE_FIELDS, ROLE_FOR, REPLICATION_SAFE_FIELDS, classify, isGenericReadable, splitMethod, READ, CHANGE, LOGIN, QUERY_NAMESPACES, QUERY_SUFFIXES, NEVER };

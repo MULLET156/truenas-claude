@@ -16,7 +16,7 @@
  */
 
 const { connectWebSocket, normalizeFingerprint, PinError, explainConnectError } = require("./wsclient");
-const { classify, REPLICATION_SAFE_FIELDS, KEYCHAIN_SAFE_FIELDS, ROLE_FOR } = require("./allowlist");
+const { classify, REPLICATION_SAFE_FIELDS, KEYCHAIN_SAFE_FIELDS, ROLE_FOR, RESTORE_TEST_DATASET } = require("./allowlist");
 
 const MODERN_PATH = "/api/current";
 const LEGACY_PATH = "/websocket";
@@ -70,6 +70,7 @@ function createClient({
   apiKey = "",
   username = "",
   allowChanges = false,
+  allowRiskyChanges = false,
   timeoutMs = 30000,
   connect = connectWebSocket,
   log = () => {},
@@ -270,7 +271,37 @@ function createClient({
     const kind = classify(method);
     if (!kind || kind === "login") throw new NasError(`The connector isn't allowed to call ${method}.`, { code: "NOT_ALLOWED" });
     if (kind === "inventory" && !(opts && opts.inventory === true)) {
-      throw new NasError(`${method} is only used inside nas_inventory, which keeps just the safe fields.`, { code: "NOT_ALLOWED" });
+      throw new NasError(`${method} is only used inside nas_inventory and the cloud backup tools, which keep just the safe fields.`, { code: "NOT_ALLOWED" });
+    }
+    if (method === "filesystem.listdir") {
+      const p = String(params[0] || "");
+      if (!/^\/mnt\/[^\0]+$/.test(p) || /(^|\/)\.\.?(\/|$)/.test(p) || /(^|\/)\.zfs(\/|$)/.test(p)) throw new NasError("Folders can only be counted under /mnt.", { code: "NOT_ALLOWED" });
+    }
+    if (method === "cloudsync.create" || method === "cloudsync.update" || method === "cloudsync.sync_onetime") {
+      const t = (method === "cloudsync.update" ? params[1] : params[0]) || {};
+      if (t.pre_script || t.post_script) throw new NasError("The connector never sets scripts on cloud tasks.", { code: "NOT_ALLOWED" });
+      if (method === "cloudsync.sync_onetime") {
+        const p = String(t.path || "");
+        const ds = p.replace(/^\/mnt\//, "");
+        if (t.direction !== "PULL" || t.transfer_mode !== "COPY" || !p.startsWith("/mnt/") || !RESTORE_TEST_DATASET.test(ds)) {
+          throw new NasError("A one-time cloud run is only allowed to restore (copy, no deleting) into a restore-test-<date> dataset.", { code: "NOT_ALLOWED" });
+        }
+      } else {
+        if (t.direction !== undefined && t.direction !== "PUSH") throw new NasError("The connector only makes backup (PUSH) cloud tasks.", { code: "NOT_ALLOWED" });
+        if (method === "cloudsync.create" && t.direction !== "PUSH") throw new NasError("The connector only makes backup (PUSH) cloud tasks.", { code: "NOT_ALLOWED" });
+        if (t.transfer_mode === "MOVE") throw new NasError("MOVE deletes the files on the NAS after upload; the connector never uses it.", { code: "NOT_ALLOWED" });
+        const encOff = method === "cloudsync.create" ? t.encryption !== true : t.encryption === false;
+        if (encOff && !allowRiskyChanges) {
+          throw new NasError('A cloud backup without encryption is refused: the office NAS holds patient data. It needs "Allow risky changes" in the extension settings (and a good reason).', { code: "RISKY_OFF" });
+        }
+      }
+    }
+    if (method === "cloudsync.credentials.create") {
+      const pr = (params[0] && params[0].provider) || {};
+      if (pr.type !== "B2") throw new NasError("The connector only makes Backblaze B2 credentials.", { code: "NOT_ALLOWED" });
+    }
+    if (method === "pool.dataset.delete") {
+      if (!RESTORE_TEST_DATASET.test(String(params[0] || ""))) throw new NasError("The connector may only delete restore-test-<date> datasets.", { code: "NOT_ALLOWED" });
     }
     if (method === "filesystem.getacl") {
       const p = String(params[0] || "");
@@ -381,6 +412,7 @@ function createClient({
     host,
     port,
     allowChanges,
+    allowRiskyChanges,
     hasPin: !!pin,
     hasKey: !!apiKey,
     username,

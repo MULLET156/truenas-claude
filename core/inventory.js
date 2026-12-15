@@ -346,8 +346,9 @@ async function runInventory(nas, { sections } = {}) {
     );
     p.cloud_sync = await read("cloud_sync", async () =>
       ((await call("cloudsync.query")) || []).map((c) => ({
-        ...pick(c, ["id", "description", "direction", "transfer_mode", "path", "enabled", "bucket:attributes.bucket", "folder:attributes.folder", "cloud_account:credentials.name", "provider:credentials.provider", "last_state:job.state"]),
-        ...(typeof dig(c, "credentials.attributes.type") === "string" ? { provider: dig(c, "credentials.attributes.type") } : {}),
+        ...pick(c, ["id", "description", "direction", "transfer_mode", "path", "enabled", "bucket:attributes.bucket", "folder:attributes.folder", "cloud_account:credentials.name", "last_state:job.state"]),
+        // 25.x: credentials.provider is an object { type, account, key, … } with the keys: only its type.
+        provider: [dig(c, "credentials.provider.type"), dig(c, "credentials.provider"), dig(c, "credentials.attributes.type")].find((x) => typeof x === "string"),
         encrypted: !!c.encryption,
         schedule: cron(c.schedule),
       }))
