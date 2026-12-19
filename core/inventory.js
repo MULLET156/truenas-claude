@@ -188,9 +188,9 @@ async function runInventory(nas, { sections } = {}) {
     const props = ["type", "used", "available", "quota", "refquota", "reservation", "refreservation", "compression", "recordsize", "volsize", "volblocksize", "atime", "sync", "dedup", "copies", "readonly", "exec", "snapdir", "acltype", "aclmode", "xattr", "casesensitivity", "special_small_block_size", "encryption", "encryptionroot", "keystatus", "keyformat", "mountpoint", "share_type"];
     const rows =
       (await read("datasets", () =>
-        nas.call("pool.dataset.query", [[], { extra: { flat: true, retrieve_children: false, properties: props.filter((x) => x !== "type" && x !== "share_type") } }]).catch((e) => {
+        nas.call("pool.dataset.query", [[["type", "in", ["FILESYSTEM", "VOLUME"]]], { extra: { flat: true, retrieve_children: false, properties: props.filter((x) => x !== "type" && x !== "share_type") } }]).catch((e) => {
           if (e.code !== "EINVAL") throw e;
-          return nas.call("pool.dataset.query", [[], { extra: { flat: true } }]); // older TrueNAS without extra.properties
+          return nas.call("pool.dataset.query", [[], { extra: { flat: true } }]); // older TrueNAS without extra.properties (children come with it)
         })
       )) || [];
     const internal = rows.filter((d) => APP_INTERNAL.test(d.id));

@@ -298,7 +298,10 @@ async function startFakeTrueNAS(opts = {}) {
       ],
     }),
     "pool.query": () => ({ result: [{ id: 1, name: "TDCPOOL", guid: "1", status: "ONLINE", path: "/mnt/TDCPOOL", healthy: true, warning: false, status_code: "OK", status_detail: null, size: 4e12, allocated: 1e12, free: 3e12, scan: { function: "SCRUB", state: "FINISHED", end_time: { $date: 1764000000000 }, errors: 0 }, topology: { data: [{ type: "MIRROR", status: "ONLINE", children: [{ type: "DISK", disk: "sda", status: "ONLINE" }, { type: "DISK", disk: "sdb", status: "ONLINE" }] }], log: [], cache: [], spare: [], special: [], dedup: [] } }] }),
-    "pool.dataset.query": ([filters = [], options = {}]) => ({ result: filterRows(state.datasets, filters).map((d) => datasetRow(d, options.extra && options.extra.properties)) }),
+    // Like TrueNAS 25.10 (dataset_query_utils.py): retrieve_children false with NO filters only walks the pool roots.
+    "pool.dataset.query": ([filters = [], options = {}]) => ({
+      result: filterRows(options.extra && options.extra.retrieve_children === false && !filters.length ? state.datasets.filter((d) => !d.id.includes("/")) : state.datasets, filters).map((d) => datasetRow(d, options.extra && options.extra.properties)),
+    }),
     "pool.dataset.create": ([data]) => {
       if (data.share_type !== "APPS" && !/\/restore-test-/.test(data.name)) return { error: callError("EINVAL", "expected APPS preset in tests") };
       const d = ds(data.name, 0);
