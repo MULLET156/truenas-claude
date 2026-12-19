@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.2 — 2026-12-19
+
+- **Fix: lists of datasets only saw the pools.** On TrueNAS 25.10, `pool.dataset.query` with `retrieve_children: false` and no filter returns only the pool roots. The restore-test delete couldn't find its dataset, a second restore test the same day would have picked a name already in use, `nas_inventory` listed no datasets and finding an app's dataset could miss it. These queries now pass a filter (all filesystems and volumes); the fake TrueNAS behaves the same way so tests catch it.
+- **Restore test verdict:** the same file count and a size difference under 1% (files a running app wrote since the last backup) is now PASS, with the difference shown. Empty folders aren't stored in the cloud, so folder counts aren't compared.
+
 ## 0.7.1 — 2026-12-15
 
 Protect existing Backblaze backups.

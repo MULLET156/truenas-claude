@@ -249,7 +249,7 @@ function cloudTools(nas, { allowChanges = false, allowRiskyChanges = false, secr
     }
   }
   async function datasetIds() {
-    return ((await nas.call("pool.dataset.query", [[], { extra: { flat: true, retrieve_children: false, properties: ["mountpoint"] } }])) || []).map((d) => d.id);
+    return ((await nas.call("pool.dataset.query", [[["type", "in", ["FILESYSTEM", "VOLUME"]]], { extra: { flat: true, retrieve_children: false, properties: ["mountpoint"] } }])) || []).map((d) => d.id);
   }
   const localPath = (p) => {
     const s = String(p || "").trim().replace(/\/+$/, "");
@@ -634,14 +634,19 @@ function cloudTools(nas, { allowChanges = false, allowRiskyChanges = false, secr
       restored = { error: e.code === "ENOENT" || /not exist|No such file/i.test(e.message) ? "nothing was restored (the folder isn't there)" : e.message };
     }
     const original = fileCount ? { note: "a few files were restored; compare them by count", files: fileCount } : await countFolder(nas, source);
-    const match = !restored.error && !fileCount ? restored.files === original.files && restored.bytes === original.bytes : !restored.error ? restored.files === fileCount : false;
+    const exact = !restored.error && !fileCount ? restored.files === original.files && restored.bytes === original.bytes : !restored.error ? restored.files === fileCount : false;
+    // Same files and less than 1% size difference: files written since the last backup run (logs, databases).
+    const close = !exact && !restored.error && !fileCount && restored.files === original.files && Math.abs(restored.bytes - original.bytes) <= Math.max(1024 * 1024, original.bytes * 0.01);
+    const match = exact || close;
     const out = {
       restore_folder: ds,
       job,
       restored: restored.error ? restored : { files: restored.files, folders: restored.folders, size: restored.size, bytes: restored.bytes, ...(restored.stopped_early ? { stopped_early: restored.stopped_early } : {}) },
       original: fileCount ? original : { path: source, files: original.files, folders: original.folders, size: original.size, bytes: original.bytes, ...(original.stopped_early ? { stopped_early: original.stopped_early } : {}) },
-      verdict: match
+      verdict: exact
         ? "PASS: the restored copy has the same number of files and the same total size as the original."
+        : close
+          ? `PASS: the same number of files; the total size differs by ${Math.abs(restored.bytes - original.bytes)} bytes, which is files the apps wrote since the last backup run. (Empty folders aren't copied to the cloud, so folder counts can differ.)`
         : j && j.state === "FAILED"
           ? `FAIL: the restore failed: ${job.error || "no reason given"}`
           : "CHECK: the numbers differ. Files changed on the NAS since the last backup run is the usual reason (run the backup, then test again); otherwise look at the job's error.",

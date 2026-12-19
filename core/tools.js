@@ -233,7 +233,7 @@ function buildTools(nas, { allowChanges = false, allowRiskyChanges = false, clou
 
   /** The dataset that holds an app's data: …/<app name> (as INSTALL.md makes it), else a /mnt bind folder. */
   async function findAppDataset(appName) {
-    const rows = (await nas.call("pool.dataset.query", [[], { extra: { flat: true, retrieve_children: false, retrieve_user_props: false, properties: ["used"] } }])) || [];
+    const rows = (await nas.call("pool.dataset.query", [[["type", "in", ["FILESYSTEM", "VOLUME"]]], { extra: { flat: true, retrieve_children: false, retrieve_user_props: false, properties: ["used"] } }])) || [];
     const ids = rows.map((d) => d.id);
     const named = ids.filter((id) => id.split("/").pop() === appName).sort((a, b) => a.length - b.length);
     if (named.length) return { dataset: named[0], found_by: `dataset named ${appName}` };
@@ -448,7 +448,8 @@ function buildTools(nas, { allowChanges = false, allowRiskyChanges = false, clou
         const root = str(under, "under", { required: false }).replace(/^\/?mnt\//, "").replace(/\/+$/, "");
         need(!root || DATASET_PATH.test(root), "under must be a dataset name like TDCPOOL/APPS.");
         const max = int(limit, "limit", { min: 1, max: 500, def: 100 });
-        const filters = root ? [["id", "^", root]] : [];
+        // A filter is needed: without one, retrieve_children false only returns the pool roots (TrueNAS 25.10).
+        const filters = root ? [["id", "^", root]] : [["type", "in", ["FILESYSTEM", "VOLUME"]]];
         const rows = (await nas.call("pool.dataset.query", [filters, { extra: { flat: true, retrieve_children: false, retrieve_user_props: false, properties: DATASET_PROPERTIES } }])) || [];
         const picked = rows.filter((d) => !root || d.id === root || d.id.startsWith(root + "/")).sort((a, b) => a.id.localeCompare(b.id));
         if (root && !picked.length) throw new NasError(`There's no dataset ${root}.`, { code: "ENOENT" });
