@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.3 — 2026-12-22
+
+Self-update fix (install this version's `truenas.mcpb` by hand once; after that, updates install themselves again).
+
+- **Updates were being skipped** on the office PC (0.7.1 and 0.7.2 were both marked "didn't work here"). A new version only counted as working after staying up 20 seconds; a quick close or restart of Claude Desktop, twice, dropped it. Now it counts as working as soon as it answers Claude Desktop's tool list.
+- **Why a version was skipped** is now kept and shown in `nas_connection_check` (it was lost after the first check), with how to clear it (install that version's `.mcpb` by hand).
+
 ## 0.7.2 — 2026-12-19
 
 - **Fix: lists of datasets only saw the pools.** On TrueNAS 25.10, `pool.dataset.query` with `retrieve_children: false` and no filter returns only the pool roots. The restore-test delete couldn't find its dataset, a second restore test the same day would have picked a name already in use, `nas_inventory` listed no datasets and finding an app's dataset could miss it. These queries now pass a filter (all filesystems and volumes); the fake TrueNAS behaves the same way so tests catch it.

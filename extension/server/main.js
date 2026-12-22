@@ -89,7 +89,22 @@ function run({ version, selfUpdate = null } = {}) {
     tools = withUpdateNotice(tools, updates);
     updates.start();
   }
-  const handler = createMcpHandler({ name: "truenas", version, tools, log, instructions: INSTRUCTIONS });
+  const mcp = createMcpHandler({ name: "truenas", version, tools, log, instructions: INSTRUCTIONS });
+  // A new version counts as working once it has answered Claude Desktop's tool list: no need to
+  // wait for a timer, which a quick restart of Claude Desktop can cut short (then the update is skipped).
+  let confirmed = false;
+  const handler = async (msg) => {
+    const answer = await mcp(msg);
+    if (!confirmed && selfUpdate && typeof selfUpdate.confirm === "function" && msg && msg.method === "tools/list" && answer && !answer.error) {
+      confirmed = true;
+      try {
+        selfUpdate.confirm();
+      } catch (e) {
+        log(`couldn't record that this version works: ${e.message}`);
+      }
+    }
+    return answer;
+  };
   serveStdio(handler, { log });
   log(`started v${version}${selfUpdate ? " (updates itself)" : ""}; ${hosts.length} TrueNAS host(s)`);
   for (const h of hosts) {

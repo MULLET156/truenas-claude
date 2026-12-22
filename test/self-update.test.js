@@ -123,6 +123,7 @@ test("self-update: a new version that doesn't start twice is dropped; failed() g
   const u = mk();
   assert.equal(u.choose().version, "0.1.0");
   assert.deepEqual(u.readState().bad, ["9.9.9"]);
+  assert.match(u.readState().why["9.9.9"], /closed both times/);
   assert.equal(u.status().last_result, "rolled back");
 
   // A current version that won't even load: failed() marks it and picks the installed one.
@@ -136,6 +137,20 @@ test("self-update: a new version that doesn't start twice is dropped; failed() g
   assert.equal(back.version, "0.1.0");
   assert.equal(back.dir, BAKED);
   assert.deepEqual(u2.readState().bad, ["8.0.0"]);
+  assert.match(u2.readState().why["8.0.0"], /boom/);
+});
+
+test("self-update: a version that answers Claude Desktop's tool list is confirmed at once", (t) => {
+  const dir = tmpDir(t);
+  fs.mkdirSync(path.join(dir, "9.9.9", "server"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "9.9.9", "version.json"), JSON.stringify({ version: "9.9.9" }));
+  fs.writeFileSync(path.join(dir, "state.json"), JSON.stringify({ staged: "9.9.9" }));
+  const mk = () => createSelfUpdater({ installedVersion: "0.1.0", bakedDir: BAKED, updateDir: dir, api: "http://127.0.0.1:9" });
+  const u = mk();
+  assert.equal(u.choose().version, "9.9.9");
+  u.confirm(); // what main.js does after the first tools/list answer
+  for (let i = 0; i < 3; i++) assert.equal(mk().choose().version, "9.9.9"); // quick restarts no longer drop it
+  assert.equal(mk().readState().current, "9.9.9");
 });
 
 test("self-update: never downgrades below the installed version", (t) => {
