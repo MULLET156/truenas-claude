@@ -73,9 +73,9 @@ function createSelfUpdater({
   const readState = () => {
     try {
       const s = JSON.parse(fs.readFileSync(stateFile, "utf8"));
-      return { current: null, staged: null, trying: null, tries: 0, bad: [], lastCheck: null, result: null, ...s };
+      return { current: null, staged: null, trying: null, tries: 0, bad: [], why: {}, lastCheck: null, result: null, ...s, why: (s && s.why) || {} };
     } catch {
-      return { current: null, staged: null, trying: null, tries: 0, bad: [], lastCheck: null, result: null };
+      return { current: null, staged: null, trying: null, tries: 0, bad: [], why: {}, lastCheck: null, result: null };
     }
   };
   const writeState = (s) => {
@@ -96,6 +96,7 @@ function createSelfUpdater({
     if (s.trying && s.tries >= 2) {
       log(`v${s.trying} didn't start twice; going back`);
       s.bad = [...new Set([...s.bad, s.trying])];
+      s.why[s.trying] = "it was started twice and closed both times before it answered Claude Desktop";
       if (s.staged === s.trying) s.staged = null;
       s.trying = null;
       s.tries = 0;
@@ -130,6 +131,7 @@ function createSelfUpdater({
     const s = readState();
     log(`v${version} failed to load (${why}); using the one before`);
     s.bad = [...new Set([...s.bad, version])];
+    s.why[version] = `it failed to load: ${String(why).slice(0, 200)}`;
     if (s.trying === version) s.trying = null;
     if (s.staged === version) s.staged = null;
     if (s.current === version) s.current = null;
@@ -139,7 +141,7 @@ function createSelfUpdater({
     return choose();
   }
 
-  /** The running version has stayed up: make it the one to use, and tidy old folders. */
+  /** The running version works (it answered Claude Desktop, or stayed up): make it the one to use, and tidy old folders. */
   function confirm() {
     const s = readState();
     if (s.trying !== running) return;
@@ -208,7 +210,7 @@ function createSelfUpdater({
       if (rel.prerelease || rel.draft || !/^\d+\.\d+\.\d+$/.test(v) || compareVersions(v, have) <= 0) {
         result = "up to date";
       } else if (s0.bad.includes(v)) {
-        result = `skipping v${v} (it didn't work here)`;
+        result = `skipping v${v} (it didn't work here${s0.why && s0.why[v] ? `: ${s0.why[v]}` : ""}). Installing that version's truenas.mcpb by hand clears this.`;
       } else {
         const asset = (n) => (rel.assets || []).find((a) => a.name === n);
         const tgzA = asset(ASSET(v));
@@ -236,6 +238,7 @@ function createSelfUpdater({
           fs.rmSync(tmp, { recursive: true, force: true });
           const s = readState();
           s.bad = [...new Set([...s.bad, v])];
+          s.why[v] = `its test start failed: ${String(failed).slice(0, 200)}`;
           writeState(s);
           throw new Error(`v${v} failed its test start: ${failed}`);
         }
